@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import typing
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 
 import typing_extensions
 
 if typing.TYPE_CHECKING:
-    from ml_switcheroo_ir.types import AttributeValue, TensorSpec
+    from ml_switcheroo_ir.types import AttributeValue, DType, TensorSpec
 
 from ml_switcheroo_ir.identifiers import NonBoolInt, NonNegativeInt, OpName, is_non_bool_int
 from ml_switcheroo_ir.shapes.ast import (
@@ -20,6 +20,24 @@ from ml_switcheroo_ir.shapes.ast import (
     SymConst,
     SymInt,
     SymNode,
+)
+from ml_switcheroo_ir.shapes.custom_rules import (
+    DTypeTransferContext,
+    DTypeTransferFn,
+    dtype_bool,
+    dtype_cast_or_first,
+    dtype_full_like,
+    dtype_int64,
+    dtype_preferred_or_first,
+    dtype_preserve_first,
+    make_dot_general_transfer,
+    make_gated_activation_transfer,
+    make_rope_transfer,
+    make_take_along_axis_transfer,
+    transfer_attention,
+    transfer_conv_general_dilated,
+    transfer_full_like,
+    transfer_reduce_window,
 )
 from ml_switcheroo_ir.shapes.parser import SymbolicSolver
 from ml_switcheroo_ir.shapes.tracker import (
@@ -33,6 +51,9 @@ __all__ = [
     "DEFAULT_SHAPE_RULE_REGISTRY",
     "DIMENSION_EQ",
     "DIMENSION_SEMIRING",
+    "DTYPE_TRANSFER_REGISTRY",
+    "DTypeTransferContext",
+    "DTypeTransferFn",
     "SHAPE_RULE_REGISTRY_MONOID",
     "SHAPE_TRANSFER_REGISTRY",
     "SHAPE_TRANSFER_WITNESSES",
@@ -50,6 +71,8 @@ __all__ = [
     "broadcast_shapes",
     "broadcast_shapes_result",
     "infer_node_shapes",
+    "infer_op_output_dtype",
+    "infer_op_output_dtype_result",
     "infer_op_output_shape",
     "infer_op_output_shape_result",
     "matmul_shape",
@@ -1063,25 +1086,49 @@ def _transfer_transpose(ctx: ShapeTransferContext) -> tuple[DimensionType, ...] 
 
 
 def _transfer_broadcast_in_dim(ctx: ShapeTransferContext) -> tuple[DimensionType, ...] | None:
-    """Infer output shape for BroadcastInDim operations.
+    """Infer output shape for BroadcastInDim operations and validate ``broadcast_dimensions`` if present.
 
     Args:
         ctx (ShapeTransferContext): Shape transfer context.
 
     Returns:
         tuple[DimensionType, ...] | None: Target broadcasted shape or None.
+
+    Raises:
+        ShapeMismatchError: If ``broadcast_dimensions`` rank or mapped dimensions are incompatible.
     """
     if not ctx.input_shapes:
         return None
     out_shape = ctx.attributes.get("output_shape")
     if out_shape is None:
         out_shape = ctx.attributes.get("shape")
-    if isinstance(out_shape, (list, tuple)):
-        return tuple(
-            d if isinstance(d, (int, str, SymNode, SymInt)) and not isinstance(d, bool) else str(d) for d in out_shape
-        )
-    return None
+    if not isinstance(out_shape, (list, tuple)):
+        return None
+    target = tuple(
+        d if isinstance(d, (int, str, SymNode, SymInt)) and not isinstance(d, bool) else str(d) for d in out_shape
+    )
+    bcast_dims = ctx.attributes.get("broadcast_dimensions")
+    inp_shape = ctx.input_shapes[0]
+    if isinstance(bcast_dims, (list, tuple)) and inp_shape is not None:
+        if len(bcast_dims) != len(inp_shape):
+            raise ShapeMismatchError(
+                f"BroadcastInDim broadcast_dimensions length {len(bcast_dims)} mismatches "
+                f"operand rank {len(inp_shape)} in node '{ctx.node_id}'."
+            )
+        for in_d, raw_ax in zip(inp_shape, bcast_dims):
+            if not is_non_bool_int(raw_ax) or int(raw_ax) < 0 or int(raw_ax) >= len(target):
+                raise ShapeMismatchError(
+                    f"BroadcastInDim invalid target axis {raw_ax!r} for target rank {len(target)} "
+                    f"in node '{ctx.node_id}'."
+                )
+            _ = broadcast_dimension(in_d, target[int(raw_ax)], tracker=ctx.tracker)
+    return target
 
+
+_transfer_gated_activation: ShapeTransferFn = make_gated_activation_transfer(broadcast_shapes)
+_transfer_rope: ShapeTransferFn = make_rope_transfer(broadcast_shapes)
+_transfer_dot_general: ShapeTransferFn = make_dot_general_transfer(matmul_shape)
+_transfer_take_along_axis: ShapeTransferFn = make_take_along_axis_transfer(broadcast_dimension)
 
 _UNARY_TRANSFER_OPS: tuple[str, ...] = (
     "Abs",
@@ -1098,11 +1145,36 @@ _UNARY_TRANSFER_OPS: tuple[str, ...] = (
     "Ceil",
     "Round",
     "Identity",
-    "Cast",
     "relu",
     "sigmoid",
     "tanh",
-    "cast",
+    "Silu",
+    "SiLU",
+    "silu",
+    "swish",
+    "GELU",
+    "Gelu",
+    "gelu",
+    "RMSNorm",
+    "LayerNorm",
+    "GroupNorm",
+    "Assign",
+    "AssignAdd",
+    "AssignSub",
+    "AssignVariable",
+    "ScatterUpdate",
+    "ApplyAdam",
+    "AdamUpdate",
+    "SgdUpdate",
+    "AssertAllFinite",
+    "AssertRank",
+    "AssertShape",
+    "AssertEqualShape",
+    "assert_shape",
+    "assert_rank",
+    "assert_type",
+    "assert_equal_shape",
+    "assert_trees_all_close",
 )
 
 _BINARY_TRANSFER_OPS: tuple[str, ...] = (
@@ -1112,13 +1184,8 @@ _BINARY_TRANSFER_OPS: tuple[str, ...] = (
     "Div",
     "Pow",
     "Mod",
-    "Equal",
-    "Greater",
-    "Less",
     "Max",
     "Min",
-    "And",
-    "Or",
     "add",
     "sub",
     "mul",
@@ -1132,20 +1199,41 @@ _BINARY_TRANSFER_OPS: tuple[str, ...] = (
     "arith.divf",
 )
 
+_BINARY_BOOL_TRANSFER_OPS: tuple[str, ...] = (
+    "Equal",
+    "Greater",
+    "Less",
+    "And",
+    "Or",
+)
+
+_ATTENTION_TRANSFER_OPS: tuple[str, ...] = (
+    "GroupedQueryAttention",
+    "grouped_query_attention",
+    "MultiHeadAttention",
+    "multi_head_attention",
+    "FlashAttention",
+    "flash_attention",
+    "ScaledDotProductAttention",
+    "scaled_dot_product_attention",
+)
+
 
 @dataclass(frozen=True)
 class ShapeTransferWitness:
-    """Declarative typeclass witness for operator output shape transfer semantics.
+    """Declarative typeclass witness for operator output shape and dtype transfer semantics.
 
     Attributes:
         op_names (tuple[OpName, ...]): Canonical and dialect operator mnemonics handled by this witness.
         min_arity (NonNegativeInt): Minimum positional operand arity expected.
         transfer_fn (ShapeTransferFn): Underlying transfer rule ``ShapeTransferContext -> shape | None``.
+        dtype_fn (DTypeTransferFn): Underlying element-type propagation rule ``DTypeTransferContext -> DType | None``.
     """
 
     op_names: tuple[OpName, ...]
     min_arity: NonNegativeInt
     transfer_fn: ShapeTransferFn
+    dtype_fn: DTypeTransferFn = dtype_preserve_first
 
     def infer_result(
         self,
@@ -1165,14 +1253,37 @@ class ShapeTransferWitness:
         except (ShapeMismatchError, ValueError, TypeError) as exc:
             return Err(exc)
 
+    def infer_dtype_result(
+        self,
+        ctx: DTypeTransferContext,
+    ) -> Result[ValueError | TypeError, DType | None]:
+        """Total execution of ``dtype_fn`` capturing ``ValueError`` or ``TypeError``.
 
-def _witness(ops: Sequence[str], min_arity: int, fn: ShapeTransferFn) -> ShapeTransferWitness:
-    """Build a ``ShapeTransferWitness`` from string mnemonics and non-negative arity.
+        Args:
+            ctx (DTypeTransferContext): DType transfer evaluation context.
+
+        Returns:
+            Result[ValueError | TypeError, DType | None]: ``Ok`` inferred ``DType`` (or ``None``) or ``Err``.
+        """
+        try:
+            return Ok(self.dtype_fn(ctx))
+        except (ValueError, TypeError) as exc:
+            return Err(exc)
+
+
+def _witness(
+    ops: Sequence[str],
+    min_arity: int,
+    fn: ShapeTransferFn,
+    dtype_fn: DTypeTransferFn = dtype_preserve_first,
+) -> ShapeTransferWitness:
+    """Build a ``ShapeTransferWitness`` from string mnemonics, arity, shape rule, and dtype rule.
 
     Args:
         ops (Sequence[str]): Operator mnemonic strings.
         min_arity (int): Minimum positional input count.
-        fn (ShapeTransferFn): Transfer rule function.
+        fn (ShapeTransferFn): Shape transfer rule function.
+        dtype_fn (DTypeTransferFn): Element-type transfer rule function.
 
     Returns:
         ShapeTransferWitness: Frozen witness record.
@@ -1181,12 +1292,15 @@ def _witness(ops: Sequence[str], min_arity: int, fn: ShapeTransferFn) -> ShapeTr
         op_names=tuple(OpName(op) for op in ops),
         min_arity=NonNegativeInt(NonBoolInt(min_arity)),
         transfer_fn=fn,
+        dtype_fn=dtype_fn,
     )
 
 
 SHAPE_TRANSFER_WITNESSES: tuple[ShapeTransferWitness, ...] = (
     _witness(_UNARY_TRANSFER_OPS, 1, _transfer_unary),
+    _witness(("Cast", "cast"), 1, _transfer_unary, dtype_cast_or_first),
     _witness(_BINARY_TRANSFER_OPS, 2, _transfer_binary),
+    _witness(_BINARY_BOOL_TRANSFER_OPS, 2, _transfer_binary, dtype_bool),
     _witness(("MatMul", "BatchMatMul", "matmul", "batch_matmul"), 2, _transfer_matmul),
     _witness(("Gemm", "gemm"), 2, _transfer_gemm),
     _witness(("Squeeze", "squeeze"), 1, _transfer_squeeze),
@@ -1195,30 +1309,59 @@ SHAPE_TRANSFER_WITNESSES: tuple[ShapeTransferWitness, ...] = (
     _witness(("Concat", "concat"), 1, _transfer_concat),
     _witness(("Split", "split"), 1, _transfer_split),
     _witness(("Slice", "slice"), 1, _transfer_slice),
-    _witness(("Shape",), 1, _transfer_shape),
+    _witness(("Shape",), 1, _transfer_shape, dtype_int64),
     _witness(("Reshape", "reshape"), 1, _transfer_reshape),
     _witness(("Transpose", "transpose"), 1, _transfer_transpose),
     _witness(("BroadcastInDim", "broadcast_in_dim"), 1, _transfer_broadcast_in_dim),
+    _witness(_ATTENTION_TRANSFER_OPS, 3, transfer_attention),
+    _witness(("GeGLU", "geglu", "SwiGLU", "swiglu"), 1, _transfer_gated_activation),
+    _witness(("RoPE", "Rope", "rope"), 1, _transfer_rope),
+    _witness(
+        ("ConvGeneralDilated", "conv_general_dilated"),
+        2,
+        transfer_conv_general_dilated,
+        dtype_preferred_or_first,
+    ),
+    _witness(("ReduceWindow", "reduce_window"), 1, transfer_reduce_window),
+    _witness(("DotGeneral", "dot_general"), 2, _transfer_dot_general, dtype_preferred_or_first),
+    _witness(("TakeAlongAxis", "take_along_axis"), 2, _transfer_take_along_axis),
+    _witness(("FullLike", "Full_like", "full_like"), 1, transfer_full_like, dtype_full_like),
 )
 
 SHAPE_TRANSFER_REGISTRY: dict[str, ShapeTransferFn] = {
     str(op): witness.transfer_fn for witness in SHAPE_TRANSFER_WITNESSES for op in witness.op_names
 }
 
+DTYPE_TRANSFER_REGISTRY: dict[str, DTypeTransferFn] = {
+    str(op): witness.dtype_fn for witness in SHAPE_TRANSFER_WITNESSES for op in witness.op_names
+}
+
+
+def _empty_dtype_rules_map() -> Mapping[str, DTypeTransferFn]:
+    """Return an empty read-only ``Mapping[str, DTypeTransferFn]``.
+
+    Returns:
+        Mapping[str, DTypeTransferFn]: Empty immutable dtype rules dictionary.
+    """
+    empty_dt: dict[str, DTypeTransferFn] = {}
+    return MappingProxyType(empty_dt)
+
 
 @dataclass(frozen=True)
 class ShapeInferenceRuleRegistry:
-    """Immutable, monoidally extensible operator shape-transfer witness dictionary.
+    """Immutable, monoidally extensible operator shape and dtype transfer witness dictionary.
 
     Allows downstream compilers (e.g. ``ml-switcheroo-compiler``) to layer custom dialect
     transfer functions atop Tier-0's ``DIMENSION_SEMIRING`` and ``Polynomial`` ``Ring`` engine
     without mutating global state.
 
     Attributes:
-        rules (Mapping[str, ShapeTransferFn]): Read-only mapping from op name to transfer rule.
+        rules (Mapping[str, ShapeTransferFn]): Read-only mapping from op name to shape transfer rule.
+        dtype_rules (Mapping[str, DTypeTransferFn]): Read-only mapping from op name to dtype transfer rule.
     """
 
     rules: Mapping[str, ShapeTransferFn]
+    dtype_rules: Mapping[str, DTypeTransferFn] = field(default_factory=_empty_dtype_rules_map)
 
     @classmethod
     def empty(cls) -> ShapeInferenceRuleRegistry:
@@ -1228,7 +1371,7 @@ class ShapeInferenceRuleRegistry:
             ShapeInferenceRuleRegistry: Empty immutable rule registry.
         """
         empty_map: dict[str, ShapeTransferFn] = {}
-        return cls(rules=MappingProxyType(empty_map))
+        return cls(rules=MappingProxyType(empty_map), dtype_rules=_empty_dtype_rules_map())
 
     @classmethod
     def from_witnesses(
@@ -1243,10 +1386,14 @@ class ShapeInferenceRuleRegistry:
         Returns:
             ShapeInferenceRuleRegistry: Populated immutable rule registry.
         """
-        table: dict[str, ShapeTransferFn] = {
-            str(op): witness.transfer_fn for witness in witnesses for op in witness.op_names
-        }
-        return cls(rules=MappingProxyType(table))
+        table: dict[str, ShapeTransferFn] = {}
+        dt_table: dict[str, DTypeTransferFn] = {}
+        for witness in witnesses:
+            for op in witness.op_names:
+                key = str(op)
+                table[key] = witness.transfer_fn
+                dt_table[key] = witness.dtype_fn
+        return cls(rules=MappingProxyType(table), dtype_rules=MappingProxyType(dt_table))
 
     def __contains__(self, op_type: str) -> bool:
         """Return True if ``op_type`` has a registered shape transfer function.
@@ -1268,7 +1415,7 @@ class ShapeInferenceRuleRegistry:
         return len(self.rules)
 
     def lookup(self, op_type: str) -> ShapeTransferFn | None:
-        """Look up the transfer function registered for ``op_type``.
+        """Look up the shape transfer function registered for ``op_type``.
 
         Args:
             op_type (str): Operator mnemonic.
@@ -1278,19 +1425,41 @@ class ShapeInferenceRuleRegistry:
         """
         return self.rules.get(op_type)
 
-    def with_rule(self, op_type: str, transfer_fn: ShapeTransferFn) -> ShapeInferenceRuleRegistry:
-        """Return a new registry overlaying ``op_type -> transfer_fn`` without mutating ``self``.
+    def lookup_dtype(self, op_type: str) -> DTypeTransferFn | None:
+        """Look up the element-type transfer function registered for ``op_type``.
+
+        Args:
+            op_type (str): Operator mnemonic.
+
+        Returns:
+            DTypeTransferFn | None: Registered dtype transfer callable or ``None``.
+        """
+        return self.dtype_rules.get(op_type)
+
+    def with_rule(
+        self,
+        op_type: str,
+        transfer_fn: ShapeTransferFn,
+        dtype_fn: DTypeTransferFn | None = None,
+    ) -> ShapeInferenceRuleRegistry:
+        """Return a new registry overlaying ``op_type -> transfer_fn`` (and optional ``dtype_fn``).
 
         Args:
             op_type (str): Operator mnemonic to register or override.
             transfer_fn (ShapeTransferFn): Shape transfer rule function.
+            dtype_fn (DTypeTransferFn | None): Optional dtype transfer rule function.
 
         Returns:
             ShapeInferenceRuleRegistry: Extended immutable registry.
         """
         merged = dict(self.rules)
         merged[op_type] = transfer_fn
-        return ShapeInferenceRuleRegistry(rules=MappingProxyType(merged))
+        merged_dt = dict(self.dtype_rules)
+        if dtype_fn is not None:
+            merged_dt[op_type] = dtype_fn
+        elif op_type not in merged_dt:
+            merged_dt[op_type] = dtype_preserve_first
+        return ShapeInferenceRuleRegistry(rules=MappingProxyType(merged), dtype_rules=MappingProxyType(merged_dt))
 
     def extend(self, *extra_witnesses: ShapeTransferWitness) -> ShapeInferenceRuleRegistry:
         """Return a new registry overlaying ``extra_witnesses`` on top of ``self``.
@@ -1302,10 +1471,13 @@ class ShapeInferenceRuleRegistry:
             ShapeInferenceRuleRegistry: Merged immutable registry (right-biased on key collision).
         """
         merged = dict(self.rules)
+        merged_dt = dict(self.dtype_rules)
         for witness in extra_witnesses:
             for op in witness.op_names:
-                merged[str(op)] = witness.transfer_fn
-        return ShapeInferenceRuleRegistry(rules=MappingProxyType(merged))
+                key = str(op)
+                merged[key] = witness.transfer_fn
+                merged_dt[key] = witness.dtype_fn
+        return ShapeInferenceRuleRegistry(rules=MappingProxyType(merged), dtype_rules=MappingProxyType(merged_dt))
 
     def merge(self, other: ShapeInferenceRuleRegistry) -> ShapeInferenceRuleRegistry:
         """Right-biased associative overlay of ``other`` atop ``self``.
@@ -1318,7 +1490,9 @@ class ShapeInferenceRuleRegistry:
         """
         merged = dict(self.rules)
         merged.update(other.rules)
-        return ShapeInferenceRuleRegistry(rules=MappingProxyType(merged))
+        merged_dt = dict(self.dtype_rules)
+        merged_dt.update(other.dtype_rules)
+        return ShapeInferenceRuleRegistry(rules=MappingProxyType(merged), dtype_rules=MappingProxyType(merged_dt))
 
 
 DEFAULT_SHAPE_RULE_REGISTRY: typing.Final[ShapeInferenceRuleRegistry] = ShapeInferenceRuleRegistry.from_witnesses(
@@ -1366,6 +1540,71 @@ def infer_op_output_shape(
         tracker=tracker if tracker is not None else SymbolicConstraintTracker(),
     )
     return rule(ctx)
+
+
+def infer_op_output_dtype(
+    op_type: str,
+    input_dtypes: Sequence[DType | None],
+    attributes: Mapping[str, AttributeValue] | None = None,
+    *,
+    node_id: str = "",
+    registry: ShapeInferenceRuleRegistry | None = None,
+) -> DType | None:
+    """Infer output tensor ``DType`` for an operator using ``registry`` or ``DTYPE_TRANSFER_REGISTRY``.
+
+    Args:
+        op_type (str): Operator mnemonic (e.g. ``'FullLike'``, ``'ConvGeneralDilated'``, ``'RoPE'``).
+        input_dtypes (Sequence[DType | None]): Upstream input operand ``DType`` sequence.
+        attributes (Mapping[str, AttributeValue] | None): Operator attributes dictionary.
+        node_id (str): Optional node identifier for diagnostics.
+        registry (ShapeInferenceRuleRegistry | None): Optional custom rule registry witness.
+
+    Returns:
+        DType | None: Inferred output ``DType`` or ``None``.
+    """
+    rule = registry.lookup_dtype(op_type) if registry is not None else DTYPE_TRANSFER_REGISTRY.get(op_type)
+    if rule is None:
+        return None
+    ctx = DTypeTransferContext(
+        node_id=node_id,
+        input_dtypes=tuple(input_dtypes),
+        attributes=attributes if attributes is not None else {},
+    )
+    return rule(ctx)
+
+
+def infer_op_output_dtype_result(
+    op_type: str,
+    input_dtypes: Sequence[DType | None],
+    attributes: Mapping[str, AttributeValue] | None = None,
+    *,
+    node_id: str = "",
+    registry: ShapeInferenceRuleRegistry | None = None,
+) -> Result[ValueError | TypeError, DType | None]:
+    """Total variant of ``infer_op_output_dtype`` returning ``Result`` instead of raising.
+
+    Args:
+        op_type (str): Operator mnemonic.
+        input_dtypes (Sequence[DType | None]): Input operand ``DType`` sequence.
+        attributes (Mapping[str, AttributeValue] | None): Operator attributes dictionary.
+        node_id (str): Optional node identifier for diagnostics.
+        registry (ShapeInferenceRuleRegistry | None): Optional custom rule registry witness.
+
+    Returns:
+        Result[ValueError | TypeError, DType | None]: ``Ok`` inferred ``DType`` (or ``None``) or ``Err``.
+    """
+    try:
+        return Ok(
+            infer_op_output_dtype(
+                op_type,
+                input_dtypes,
+                attributes,
+                node_id=node_id,
+                registry=registry,
+            )
+        )
+    except (ValueError, TypeError) as exc:
+        return Err(exc)
 
 
 def normalize_axis_result(

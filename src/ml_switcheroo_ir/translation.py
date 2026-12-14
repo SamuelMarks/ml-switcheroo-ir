@@ -484,6 +484,13 @@ _CANONICAL_FALLBACK_TRANSLATIONS: dict[str, dict[str, dict[str, RoleFrameworkMap
                 "tf": ["beta"],
                 "stablehlo": ["bias"],
             },
+            "offset": {
+                "torch": ["bias"],
+                "jax": ["bias"],
+                "tensorflow": ["beta"],
+                "tf": ["beta"],
+                "stablehlo": ["offset"],
+            },
             "epsilon": {
                 "torch": ["eps"],
                 "jax": ["epsilon", "eps"],
@@ -560,6 +567,13 @@ _CANONICAL_FALLBACK_TRANSLATIONS: dict[str, dict[str, dict[str, RoleFrameworkMap
                 "stablehlo": ["dimensions"],
                 "numpy": ["axis"],
             },
+            "dimension": {
+                "torch": ["dim"],
+                "jax": ["axis"],
+                "tensorflow": ["axis"],
+                "tf": ["axis"],
+                "numpy": ["axis"],
+            },
             "keepdims": {
                 "torch": ["keepdim"],
                 "jax": ["keepdims"],
@@ -572,6 +586,13 @@ _CANONICAL_FALLBACK_TRANSLATIONS: dict[str, dict[str, dict[str, RoleFrameworkMap
     },
     "convolution": {
         "roles": {
+            "input": {
+                "torch": ["input"],
+                "jax": ["lhs"],
+                "tensorflow": ["input"],
+                "tf": ["input"],
+                "stablehlo": ["lhs"],
+            },
             "weight": {
                 "torch": ["weight"],
                 "jax": ["rhs", "kernel"],
@@ -580,10 +601,11 @@ _CANONICAL_FALLBACK_TRANSLATIONS: dict[str, dict[str, dict[str, RoleFrameworkMap
                 "tf": ["filters", "kernel"],
                 "mlx": ["weight"],
                 "onnx": ["W"],
+                "stablehlo": ["rhs"],
             },
             "stride": {
                 "torch": ["stride"],
-                "jax": ["strides"],
+                "jax": ["strides", "window_strides"],
                 "tensorflow": ["strides"],
                 "tf": ["strides"],
                 "stablehlo": ["window_strides"],
@@ -742,6 +764,60 @@ _CANONICAL_FALLBACK_TRANSLATIONS: dict[str, dict[str, dict[str, RoleFrameworkMap
             },
         }
     },
+    "adam_optimizer": {
+        "roles": {
+            "learning_rate": {
+                "torch": ["lr"],
+                "optax": ["learning_rate"],
+                "keras": ["learning_rate"],
+            },
+            "epsilon": {
+                "torch": ["eps"],
+                "optax": ["eps"],
+                "keras": ["epsilon"],
+            },
+            "weight_decay": {
+                "torch": ["weight_decay"],
+                "optax": ["weight_decay"],
+                "keras": ["weight_decay"],
+            },
+        }
+    },
+    "assert_allclose": {
+        "roles": {
+            "rtol": {
+                "torch": ["rtol"],
+                "chex": ["rtol"],
+                "numpy": ["rtol"],
+            },
+            "atol": {
+                "torch": ["atol"],
+                "chex": ["atol"],
+                "numpy": ["atol"],
+            },
+            "message": {
+                "torch": ["msg"],
+                "chex": ["custom_message"],
+                "numpy": ["err_msg"],
+            },
+        }
+    },
+    "data_loader": {
+        "roles": {
+            "data_source": {
+                "torch": ["dataset"],
+                "grain": ["data_source"],
+            },
+            "sampler": {
+                "torch": ["sampler"],
+                "grain": ["sampler"],
+            },
+            "workers": {
+                "torch": ["num_workers"],
+                "grain": ["worker_count"],
+            },
+        }
+    },
 }
 
 
@@ -829,6 +905,8 @@ class ParameterTranslationEngine:
                 os.path.join(effective_dir, "concept_map.json"),
                 os.path.join(os.path.dirname(effective_dir), "concept_map.json"),
             ]
+            if "ml_ecosystem_snapshots" in effective_dir or "ml-ecosystem-snapshots" in effective_dir:
+                candidates.append(os.path.expanduser("~/.cache/ml_ecosystem_snapshots/concept_map.json"))
         for cand in candidates:
             if cand and os.path.isfile(cand):
                 try:

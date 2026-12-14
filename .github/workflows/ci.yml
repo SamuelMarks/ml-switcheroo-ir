@@ -61,7 +61,7 @@ jobs:
         python -m pip install --upgrade pip
         grep -v '^ml-switcheroo-ir' ../ml-ecosystem-snapshots/requirements.txt | pip install -r /dev/stdin
         pip install --no-deps -e ../ml-ecosystem-snapshots
-        pip install .[test]
+        pip install ".[dev,test]"
 
     - name: Check Code Formatting (Ruff)
       run: ruff format --check .
@@ -123,16 +123,18 @@ jobs:
     - name: Install Build Dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install build
+        pip install build hatchling hatch-requirements-txt
 
-    - name: Build Package
-      run: python -m build
+    - name: Build Universal Wheel
+      run: |
+        python -m build
+        ls dist/*-py3-none-any.whl
 
     - name: Release to GitHub Releases
       uses: softprops/action-gh-release@v3
       with:
         files: |
-          dist/*.whl
+          dist/*-py3-none-any.whl
           dist/*.tar.gz
         generate_release_notes: true
       env:

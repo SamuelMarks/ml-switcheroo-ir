@@ -16,6 +16,11 @@ from ml_switcheroo_ir.schema.base import (
     normalize_attribute_type,
     override_registry,
 )
+from ml_switcheroo_ir.schema.canonical import (
+    CanonicalOpFamily,
+    canonical_family_domain,
+    resolve_canonical_op_domain,
+)
 from ml_switcheroo_ir.schema.catalogs import get_catalog_path
 from ml_switcheroo_ir.schema.custom_ops import (
     COLLECTIVE_OPS_REGISTRY,
@@ -131,12 +136,12 @@ ALL_DIALECT_CATALOG_WITNESSES: tuple[DialectCatalogWitness[OpSchema], ...] = (
     _make_catalog_witness("STATE_OPS_REGISTRY", ("state", "ml.switcheroo.state"), STATE_OPS_REGISTRY),
     _make_catalog_witness("ARRAY_API_REGISTRY", ("array_api",), ARRAY_API_REGISTRY, "*array_api*.json"),
     _make_catalog_witness("ATEN_REGISTRY", ("aten",), ATEN_REGISTRY, "*aten*.json"),
-    _make_catalog_witness("CHEX_REGISTRY", ("chex",), CHEX_REGISTRY, "chex_*.json"),
+    _make_catalog_witness("CHEX_REGISTRY", ("chex", "ml.switcheroo.chex"), CHEX_REGISTRY, "chex_*.json"),
     _make_catalog_witness("GRAIN_REGISTRY", ("grain",), GRAIN_REGISTRY, "grain_*.json"),
     _make_catalog_witness(
         "ORBAX_REGISTRY", ("orbax", "orbax_checkpoint", "orbax.checkpoint"), ORBAX_REGISTRY, "orbax*.json"
     ),
-    _make_catalog_witness("OPTAX_REGISTRY", ("optax",), OPTAX_REGISTRY, "optax_*.json"),
+    _make_catalog_witness("OPTAX_REGISTRY", ("optax", "ml.switcheroo.optax"), OPTAX_REGISTRY, "optax_*.json"),
     _make_catalog_witness("ODL_CATALOG", ("odl", "abstract"), ODL_CATALOG),
     _make_catalog_witness("RDNA_REGISTRY", ("amd_rdna", "rdna"), RDNA_REGISTRY, "*rdna*.json"),
     _make_catalog_witness("SASS_REGISTRY", ("nvidia_sass", "sass"), SASS_REGISTRY, "*sass*.json"),
@@ -156,6 +161,7 @@ __all__ = [
     "COLLECTIVE_OPS_REGISTRY",
     "CORE_MLIR_DIALECT_NAMES",
     "CUSTOM_OPS_REGISTRY",
+    "CanonicalOpFamily",
     "DialectCatalogWitness",
     "GRAIN_REGISTRY",
     "LazyMetadataMap",
@@ -206,10 +212,12 @@ __all__ = [
     "SemanticTier",
     "SnapshotEnvelope",
     "build_core_mlir_dialects",
+    "canonical_family_domain",
     "describe_attribute_type",
     "get_abstract_op",
     "get_catalog_path",
     "normalize_attribute_type",
     "override_registry",
+    "resolve_canonical_op_domain",
     "resolve_mlir_op_schema",
 ]

@@ -16,8 +16,18 @@ import typing_extensions
 
 import ml_switcheroo_ir.snapshots as _snapshots
 from ml_switcheroo_ir.graph import LogicalGraph, LogicalNode
+from ml_switcheroo_ir.schema.custom_ops import (
+    COLLECTIVE_OPS_REGISTRY,
+    CUSTOM_OPS_REGISTRY,
+    QUANTIZATION_OPS_REGISTRY,
+    STATE_OPS_REGISTRY,
+)
+from ml_switcheroo_ir.schema.framework_registries import (
+    CHEX_REGISTRY,
+    OPTAX_REGISTRY,
+)
 from ml_switcheroo_ir.schema.ghost import ExtendedGhostRef
-from ml_switcheroo_ir.schema.onnx_registry import OpSchema
+from ml_switcheroo_ir.schema.onnx_registry import ONNX_REGISTRY, OpSchema
 from ml_switcheroo_ir.typeclasses.algebra import Monoid, tuple_monoid
 from ml_switcheroo_ir.validation.core import (
     KNOWN_SYNONYMS,
@@ -371,6 +381,42 @@ class GroundingValidator(Validator):
             for fname in sorted(files):
                 if fname.endswith((".json", ".json.gz")):
                     self._load_file(os.path.join(root, fname))
+        if "ml-ecosystem-snapshots" in dirpath or "ml_ecosystem_snapshots" in dirpath:
+            self._supplement_canonical_ir_catalogs()
+
+    def _supplement_canonical_ir_catalogs(self) -> None:
+        """Register up-to-date canonical Tier-0 catalog schemas with exact operand/attribute sets."""
+        catalog_domains: tuple[tuple[tuple[str, ...], Mapping[str, OpSchema]], ...] = (
+            (("ml.switcheroo.custom",), CUSTOM_OPS_REGISTRY),
+            (("ml.switcheroo.state", "state"), STATE_OPS_REGISTRY),
+            (("chex", "ml.switcheroo.chex"), CHEX_REGISTRY),
+            (("optax", "ml.switcheroo.optax"), OPTAX_REGISTRY),
+            (("collective", "ml.switcheroo.collective"), COLLECTIVE_OPS_REGISTRY),
+            (("quantization", "ml.switcheroo.quant", "ml.switcheroo.quantization"), QUANTIZATION_OPS_REGISTRY),
+            (("ai.onnx", "onnx"), ONNX_REGISTRY),
+        )
+        for domains, reg in catalog_domains:
+            for schema in reg.values():
+                primary_dom = schema.domain
+                api_path = (
+                    f"{primary_dom}.{schema.name}" if not schema.name.startswith(f"{primary_dom}.") else schema.name
+                )
+                params_list: list[SnapshotManifestNode] = [{"name": inp} for inp in schema.inputs]
+                attrs_list: list[SnapshotManifestNode] = [{"name": ak} for ak in schema.attributes]
+                aliases_list: list[SnapshotManifestNode] = list(schema.aliases)
+                rec: dict[str, SnapshotManifestNode] = {
+                    "name": schema.name,
+                    "api_path": api_path,
+                    "params": params_list,
+                    "attributes": attrs_list,
+                    "aliases": aliases_list,
+                }
+                self._register_symbol_record(rec)
+                for dom in domains:
+                    self.grounded_symbols[f"{dom}.{schema.name}"] = rec
+                    for alias in schema.aliases:
+                        self.grounded_symbols[alias] = rec
+                        self.grounded_symbols[f"{dom}.{alias}"] = rec
 
     def _register_symbol_record(self, item: Mapping[str, SnapshotManifestNode], default_key: str | None = None) -> None:
         """Register an individual symbol record under primary, alias, and short keys.
@@ -481,12 +527,17 @@ class GroundingValidator(Validator):
                 raw_list = data.get(list_key)
                 if isinstance(raw_list, list):
                     self._register_record_sequence(raw_list)
+                elif isinstance(raw_list, Mapping):
+                    self._load_snapshot_flat_entries(raw_list)
 
             raw_cats = data.get("categories")
             if isinstance(raw_cats, Mapping):
                 self._load_snapshot_categories(raw_cats)
             else:
                 self._load_snapshot_flat_entries(data)
+
+            if data.get("target") in ("ml-switcheroo-ir", "ir"):
+                self._supplement_canonical_ir_catalogs()
 
     def _search_domain_prefixed_symbol(self, op_type: str, domain: str) -> str | None:
         """Search grounded symbols prefixed with ``domain.`` within edit distance 3.

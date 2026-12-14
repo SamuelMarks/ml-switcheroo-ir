@@ -125,15 +125,15 @@ graph TD
 
 ### Acyclic Release Pipeline
 
-1. **Wave 1 (Tier 0 -- Sequential):** Release `ml-switcheroo-ir` (`v0.0.9`) with zero internal ecosystem dependencies.
-2. **Wave 2 (Tier 1 & Tier 2 -- Parallel):** Release `ml-ecosystem-snapshots` (`v0.0.9`, capturing `ir_v0.0.9.json`) and `ml-switcheroo-compiler` (`v0.0.4`) in parallel against `ml-switcheroo-ir==0.0.9`.
+1. **Wave 1 (Tier 0 -- Sequential):** Release `ml-switcheroo-ir` (`v0.0.10`) with zero internal ecosystem dependencies.
+2. **Wave 2 (Tier 1 & Tier 2 -- Parallel):** Release `ml-ecosystem-snapshots` (`v0.0.9`, capturing `ir_v0.0.9.json`) and `ml-switcheroo-compiler` (`v0.0.5`) in parallel against `ml-switcheroo-ir==0.0.10`.
 3. **Wave 3 (Transpiler & Primary Frontends -- Parallel):** Release `ml-switcheroo` (`v0.0.7`) alongside `zero-jax`, `zero-pytorch`, `zero-mlx`, `zero-keras`, and `zero-pax`.
 4. **Wave 4 (Coupled Frontends & JAX Ecosystem -- Parallel):** Release `zero-tensorflow` (after `zero-keras`) and `zero-{chex,flax,grain,optax,orbax}` (after `zero-jax`).
 5. **Wave 5 (Tier 5 -- Final Integration Gate):** Certify cross-framework numerical and `ProvenGraph[FullyVerifiedPhase]` parity in `zero-zoo`.
 
 ### Component Breakdown
 
-1. **`ml-switcheroo-ir` (v0.0.9, Tier 0)**:
+1. **`ml-switcheroo-ir` (v0.0.10, Tier 0)**:
    The zero-internal-dependency foundational intermediate representation and Haskell-inspired algebraic kernel (`pydantic` and `zstandard` only). Defines `LogicalNode`, `LogicalEdge`, `LogicalGraph`, deeply immutable `FrozenLogicalGraph` (`freeze_graph` / `thaw_graph`), covariant cumulative `ProvenGraph[FullyVerifiedPhase]` phantom proofs, explicit frozen typeclass witnesses (`Eq`, `Ord`, `HashableWitness`, `Semigroup`, `Monoid`, `Semiring`, `Ring`, `BoundedLattice`, `NonEmpty`, `Codec`, `Pretty`, `EndoRewrite`, `RecursiveFold`), closed ADTs (`IrDomainError`, `SymExpr`, `AttrTerm`, `Result`, `Validation[NonEmpty[E], A]`), distributed sharding & topologies (`LogicalMesh`, `PartitionSpec`, `PipelineTopologyConfig`, `WebRTCSignalingTopology`), symbolic shape algebra (`SymNode`, `SymInt`, `Polynomial`, `SymbolicSolver`, `ShapeInferenceRuleRegistry`), autodiff sentinels (`ZeroTangent`, `NoTangent`), 21 multi-dialect schema registries, proof-preserving IR graph passes (`ACYCLIC_CANONICAL_OPTIMIZE_PIPELINE`), Ghost Protocol v2 specifications, `ParameterTranslationEngine` (`PartialIso`), JSON Schema / TypeScript / Python code generation (`export.py`), and the `GroundingValidator`.
 2. **`ml-ecosystem-snapshots` (v0.0.9) / `ml-framework-snapshots` (Tier 1)**:
    The empirical ground-truth database depending on Tier-0 `ml-switcheroo-ir`. Introspects and captures full dumps of the official module hierarchy, classes, fields, functions, function args (types, defaults), docstrings, and AST snapshots from official upstream framework releases (PyTorch, JAX, TensorFlow, Optax, Orbax, Chex, Grain, and `ml-switcheroo-ir` via `ir_v0.0.9.json`), providing the reference manifests that eliminate LLM and compiler hallucinations.
@@ -355,7 +355,7 @@ The repository exposes a complete CLI (`ml-switcheroo-ir` / `python -m ml_switch
 - `dump-snapshot`: Dump public package symbols, methods, and all 21 operator registries to a GhostRef v2 `SnapshotEnvelope` JSON file.
 - `export-schema`: Export Draft 2020-12 JSON schemas and TypeScript definitions.
 
-### 3.10. Algebraic Typeclass Witnesses, Closed ADTs & Cumulative Proof-Carrying IR (`v0.0.9`)
+### 3.10. Algebraic Typeclass Witnesses, Closed ADTs & Cumulative Proof-Carrying IR (`v0.0.10`)
 
 To guarantee total, sound static typing (`mypy --strict`, zero `Any`, zero `cast`, zero reflection) across compiler passes and serialization boundaries, `ml-switcheroo-ir` layers an explicit GHC Core-style typeclass witness architecture:
 - **Tier-1 Structural Interoperability Protocols (`ml_switcheroo_ir.protocols`) & Aliases**: Nine `@typing.runtime_checkable` `Protocol` classes (`DTypeLikeProtocol`, `DeviceLikeProtocol`, `SymbolicNodeProtocol`, `SymbolicIntWrapperProtocol` / `SymbolicDimProtocol`, `CustomRuleHandleProtocol`, `LoopOptionsProtocol`, `MeshLikeProtocol`, `ArrayBufferProtocol`, `SubgraphLikeProtocol`) allow downstream compiler and framework objects to flow into `LogicalGraph` (`annotations`, `metadata`, `sorted_nodes`, `mesh`, `loop_options` — aliased as `IRGraph`) and `LogicalNode` (`strides`, `device`, `sharding`, `dtype` — aliased as `IRNode`) with zero upward imports and strict `extra="forbid"` validation.

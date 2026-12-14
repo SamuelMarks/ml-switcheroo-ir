@@ -37,6 +37,11 @@ from ml_switcheroo_ir.validation.distributed import (
     validate_pipeline_and_checkpointing_graph,
     validate_sharding_propagation_graph,
 )
+from ml_switcheroo_ir.validation.eager_fastpath import (
+    can_use_single_node_frozen_fastpath,
+    is_single_node_self_loop,
+    validate_single_node_frozen_fast,
+)
 from ml_switcheroo_ir.validation.grounding import (
     DiagnosticSeverity,
     GroundingDiagnostic,
@@ -65,10 +70,15 @@ __all__ = [
 ]
 
 
+_DEFAULT_SCHEMA_VALIDATOR: Validator = Validator()
+
+
 def prove_acyclic_sorted(
     graph: LogicalGraph,
 ) -> Result[CyclicGraphError, ProvenGraph[AcyclicSortedPhase]]:
     """Verify strict DAG acyclicity and mint a ``ProvenGraph[AcyclicSortedPhase]``.
+
+    Uses an O(arity) zero-clone fast-path for 0- and 1-node eager micro-graphs.
 
     Args:
         graph (LogicalGraph): Candidate computation graph.
@@ -76,12 +86,20 @@ def prove_acyclic_sorted(
     Returns:
         Result[CyclicGraphError, ProvenGraph[AcyclicSortedPhase]]: ``Ok`` proof witness or ``Err(CyclicGraphError)``.
     """
-    cloned = graph.clone()
+    node_count = len(graph.nodes)
+    if node_count == 0:
+        return Ok(ProvenGraph.mint(graph, ordered_nodes=()))
+    if node_count == 1:
+        dict_key, only_node = next(iter(graph.nodes.items()))
+        if is_single_node_self_loop(dict_key, only_node):
+            return Err(CyclicGraphError("Cycle detected in graph during topological sort."))
+        return Ok(ProvenGraph.mint(graph, ordered_nodes=(only_node,)))
+
     try:
-        ordered = topological_sort(cloned, strict=True)
+        ordered = topological_sort(graph, strict=True)
     except CyclicGraphError as exc:
         return Err(exc)
-    return Ok(ProvenGraph.mint(cloned, ordered_nodes=tuple(ordered)))
+    return Ok(ProvenGraph.mint(graph, ordered_nodes=tuple(ordered)))
 
 
 def prove_schema_valid(
@@ -98,13 +116,12 @@ def prove_schema_valid(
         Validation[NonEmpty[ValidationError], ProvenGraph[SchemaValidPhase]]:
             ``Valid`` proven graph or ``Invalid`` non-empty batch of fatal ``ValidationError`` items.
     """
-    cloned = graph.clone()
-    active_validator = validator if validator is not None else Validator()
-    diagnostics = active_validator.validate_graph(cloned)
+    active_validator = validator if validator is not None else _DEFAULT_SCHEMA_VALIDATOR
+    diagnostics = active_validator.validate_graph(graph)
     fatal = tuple(err for err in diagnostics if err.level == ValidationLevel.ERROR)
     proven: ProvenGraph[SchemaValidPhase] = ProvenGraph.mint(
-        cloned,
-        ordered_nodes=tuple(cloned.nodes.values()),
+        graph,
+        ordered_nodes=tuple(graph.nodes.values()),
     )
     return from_error_sequence(fatal, proven)
 
@@ -190,7 +207,8 @@ def upgrade_to_schema_valid(
 ) -> Validation[NonEmpty[ValidationError], ProvenGraph[AcyclicAndSchemaPhase]]:
     """Upgrade ``ProvenGraph[AcyclicSortedPhase]`` to cumulative ``ProvenGraph[AcyclicAndSchemaPhase]``.
 
-    Preserves the existing ``frozen_graph`` and ``ordered_node_ids`` without re-running topological sort.
+    Preserves the existing ``frozen_graph`` and ``ordered_node_ids`` without re-running topological sort,
+    and validates 1-node eager micro-graphs directly on ``FrozenLogicalGraph`` with zero thawing overhead.
 
     Args:
         proven (ProvenGraph[AcyclicSortedPhase]): Acyclic topologically sorted graph witness.
@@ -200,11 +218,15 @@ def upgrade_to_schema_valid(
         Validation[NonEmpty[ValidationError], ProvenGraph[AcyclicAndSchemaPhase]]:
             ``Valid`` upgraded proof witness or ``Invalid`` non-empty schema errors.
     """
-    active_validator = validator if validator is not None else Validator()
-    diagnostics = active_validator.validate_graph(proven.thaw())
+    active_validator = validator if validator is not None else _DEFAULT_SCHEMA_VALIDATOR
+    fg = proven.frozen_graph
+    if can_use_single_node_frozen_fastpath(fg, active_validator.grounding_validator is not None):
+        diagnostics = validate_single_node_frozen_fast(active_validator, fg)
+    else:
+        diagnostics = active_validator.validate_graph(proven.thaw())
     fatal = tuple(err for err in diagnostics if err.level == ValidationLevel.ERROR)
     upgraded: ProvenGraph[AcyclicAndSchemaPhase] = ProvenGraph(
-        frozen_graph=proven.frozen_graph,
+        frozen_graph=fg,
         ordered_node_ids=proven.ordered_node_ids,
     )
     return from_error_sequence(fatal, upgraded)

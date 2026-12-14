@@ -112,7 +112,14 @@ from ml_switcheroo_ir.protocols import (
     SymbolicIntWrapperProtocol,
     SymbolicNodeProtocol,
 )
-from ml_switcheroo_ir.schema import ALL_DIALECT_CATALOG_WITNESSES, DialectCatalogWitness, OpSchemaConfig
+from ml_switcheroo_ir.schema import (
+    ALL_DIALECT_CATALOG_WITNESSES,
+    CanonicalOpFamily,
+    DialectCatalogWitness,
+    OpSchemaConfig,
+    canonical_family_domain,
+    resolve_canonical_op_domain,
+)
 from ml_switcheroo_ir.schema.catalogs import get_catalog_path
 from ml_switcheroo_ir.schema.framework_registries import (
     ARRAY_API_REGISTRY,
@@ -140,9 +147,12 @@ from ml_switcheroo_ir.serialization import (
 )
 from ml_switcheroo_ir.shapes import (
     DEFAULT_SHAPE_RULE_REGISTRY,
+    DTYPE_TRANSFER_REGISTRY,
     SHAPE_RULE_REGISTRY_MONOID,
     DimensionType,
     DimensionValue,
+    DTypeTransferContext,
+    DTypeTransferFn,
     Polynomial,
     ShapeInferenceRuleRegistry,
     ShapeMismatchError,
@@ -161,6 +171,10 @@ from ml_switcheroo_ir.shapes import (
     SymVar,
     broadcast_dimension,
     broadcast_shapes,
+    infer_op_output_dtype,
+    infer_op_output_dtype_result,
+    infer_op_output_shape,
+    infer_op_output_shape_result,
     matmul_shape,
     normalize_axis,
 )
@@ -254,7 +268,7 @@ from ml_switcheroo_ir.validator import (
     estimate_graph_communication_volume,
 )
 
-__version__ = "0.0.9"
+__version__ = "0.0.10"
 
 __all__ = [
     "ACYCLIC_CANONICAL_OPTIMIZE_PIPELINE",
@@ -269,6 +283,7 @@ __all__ = [
     "CSE_PASS",
     "DCE_PASS",
     "DEFAULT_SHAPE_RULE_REGISTRY",
+    "DTYPE_TRANSFER_REGISTRY",
     "FROZEN_LOGICAL_GRAPH_EQ",
     "FROZEN_LOGICAL_GRAPH_HASH",
     "GRAIN_REGISTRY",
@@ -294,6 +309,7 @@ __all__ = [
     "AutodiffSentinelProtocol",
     "BaseFrontend",
     "BoundedLattice",
+    "CanonicalOpFamily",
     "Codec",
     "CodecError",
     "CompilerBackend",
@@ -301,6 +317,8 @@ __all__ = [
     "CyclicGraphError",
     "DType",
     "DTypeLikeProtocol",
+    "DTypeTransferContext",
+    "DTypeTransferFn",
     "DependencyConfig",
     "DeviceLikeProtocol",
     "DiagnosticSeverity",
@@ -419,6 +437,7 @@ __all__ = [
     "_load_zstandard",
     "broadcast_dimension",
     "broadcast_shapes",
+    "canonical_family_domain",
     "collect_unit_validations_ne",
     "compose_acyclic_passes",
     "compose_passes",
@@ -441,6 +460,10 @@ __all__ = [
     "get_json_schema",
     "graph_from_dict_result",
     "graph_from_json_result",
+    "infer_op_output_dtype",
+    "infer_op_output_dtype_result",
+    "infer_op_output_shape",
+    "infer_op_output_shape_result",
     "invalid_one",
     "is_dynamic_dimension",
     "is_non_bool_int",
@@ -463,6 +486,7 @@ __all__ = [
     "prove_grounded",
     "prove_schema_valid",
     "prove_sharding_valid",
+    "resolve_canonical_op_domain",
     "rewrite_logical_graph_bottom_up",
     "thaw_graph",
     "to_boundary_exception",

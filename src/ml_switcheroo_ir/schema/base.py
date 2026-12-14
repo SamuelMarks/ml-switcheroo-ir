@@ -292,6 +292,9 @@ class RawOpSchemaSpec(pydantic.BaseModel):
         attributes (list[RawOpAttributeSpec] | dict[str, RawOpAttributeSpec]): Operator attributes.
         inputs (list[str]): Input operand names.
         outputs (list[str]): Output operand names.
+        min_inputs (int | None): Optional minimum positional operand count.
+        max_inputs (int | None): Optional maximum positional operand count.
+        has_side_effects (bool): Whether the operator has observable side effects preserved by DCE.
         aliases (list[str]): Secondary alias names resolving to this operator.
         latency (int | None): Optional execution latency alias.
         execution_latency (int | None): Optional execution pipeline latency.
@@ -310,6 +313,9 @@ class RawOpSchemaSpec(pydantic.BaseModel):
     attributes: list[RawOpAttributeSpec] | dict[str, RawOpAttributeSpec] = pydantic.Field(default_factory=list)
     inputs: list[str] = pydantic.Field(default_factory=list)
     outputs: list[str] = pydantic.Field(default_factory=list)
+    min_inputs: int | None = None
+    max_inputs: int | None = None
+    has_side_effects: bool = False
     aliases: list[str] = pydantic.Field(default_factory=list)
     latency: int | None = None
     execution_latency: int | None = None
@@ -420,10 +426,16 @@ class OpSchemaConfig:
     Attributes:
         schema_version (int | None): Optional upstream opset/schema version.
         aliases (tuple[str, ...]): Secondary alias names resolving to the canonical schema.
+        min_inputs (int | None): Optional minimum positional operand count.
+        max_inputs (int | None): Optional maximum positional operand count.
+        has_side_effects (bool): Whether the operator has side effects that prevent dead-code elimination.
     """
 
     schema_version: int | None = None
     aliases: tuple[str, ...] = ()
+    min_inputs: int | None = None
+    max_inputs: int | None = None
+    has_side_effects: bool = False
 
 
 class OpSchemaKwargs(typing_extensions.TypedDict, total=False):
@@ -432,10 +444,39 @@ class OpSchemaKwargs(typing_extensions.TypedDict, total=False):
     Attributes:
         schema_version (int | None): Optional upstream opset/schema version.
         aliases (Sequence[str]): Secondary alias names resolving to this canonical schema.
+        min_inputs (int | None): Optional minimum positional operand count.
+        max_inputs (int | None): Optional maximum positional operand count.
+        has_side_effects (bool): Whether the operator has side effects that prevent dead-code elimination.
     """
 
     schema_version: int | None
     aliases: Sequence[str]
+    min_inputs: int | None
+    max_inputs: int | None
+    has_side_effects: bool
+
+
+def _resolve_schema_aux_config(
+    config: OpSchemaConfig | None,
+    kwargs: OpSchemaKwargs,
+) -> OpSchemaConfig:
+    """Merge ``OpSchemaConfig`` defaults with explicit ``OpSchemaKwargs`` overrides.
+
+    Args:
+        config (OpSchemaConfig | None): Base auxiliary schema configuration.
+        kwargs (OpSchemaKwargs): Keyword overrides passed to ``OpSchema.__init__``.
+
+    Returns:
+        OpSchemaConfig: Resolved auxiliary configuration struct.
+    """
+    base = config if config is not None else OpSchemaConfig()
+    return OpSchemaConfig(
+        schema_version=kwargs["schema_version"] if "schema_version" in kwargs else base.schema_version,
+        aliases=tuple(kwargs["aliases"]) if "aliases" in kwargs else base.aliases,
+        min_inputs=kwargs["min_inputs"] if "min_inputs" in kwargs else base.min_inputs,
+        max_inputs=kwargs["max_inputs"] if "max_inputs" in kwargs else base.max_inputs,
+        has_side_effects=kwargs["has_side_effects"] if "has_side_effects" in kwargs else base.has_side_effects,
+    )
 
 
 class OpSchema(pydantic.BaseModel):
@@ -450,6 +491,9 @@ class OpSchema(pydantic.BaseModel):
         outputs (list[str]): List of formal output operand names.
         schema_version (int | None): Optional upstream opset/schema version.
         aliases (tuple[str, ...]): Secondary alias names resolving to this canonical schema.
+        min_inputs (int | None): Optional minimum positional operand count.
+        max_inputs (int | None): Optional maximum positional operand count.
+        has_side_effects (bool): Whether the operator has side effects preserved by DCE.
     """
 
     model_config = pydantic.ConfigDict(arbitrary_types_allowed=True, extra="forbid")
@@ -462,6 +506,9 @@ class OpSchema(pydantic.BaseModel):
     outputs: list[str] = pydantic.Field(default_factory=list)
     schema_version: int | None = None
     aliases: tuple[str, ...] = ()
+    min_inputs: int | None = None
+    max_inputs: int | None = None
+    has_side_effects: bool = False
 
     def __init__(
         self,
@@ -485,16 +532,10 @@ class OpSchema(pydantic.BaseModel):
             inputs (Sequence[str] | None): Formal input operand names.
             outputs (Sequence[str] | None): Formal output operand names.
             config (OpSchemaConfig | None): Optional frozen configuration struct for auxiliary fields.
-            **kwargs (typing_extensions.Unpack[OpSchemaKwargs]): Optional ``schema_version`` and ``aliases`` overrides.
+            **kwargs (typing_extensions.Unpack[OpSchemaKwargs]): Optional ``schema_version``, ``aliases``,
+                ``min_inputs``, ``max_inputs``, and ``has_side_effects`` overrides.
         """
-        resolved_schema_version = (
-            kwargs["schema_version"]
-            if "schema_version" in kwargs
-            else (config.schema_version if config is not None else None)
-        )
-        resolved_aliases = (
-            tuple(kwargs["aliases"]) if "aliases" in kwargs else (config.aliases if config is not None else ())
-        )
+        resolved_cfg = _resolve_schema_aux_config(config, kwargs)
         super().__init__(
             name=name,
             domain=domain,
@@ -502,8 +543,11 @@ class OpSchema(pydantic.BaseModel):
             attributes=_normalize_op_attributes(attributes),
             inputs=list(inputs) if inputs is not None else [],
             outputs=list(outputs) if outputs is not None else [],
-            schema_version=resolved_schema_version,
-            aliases=resolved_aliases,
+            schema_version=resolved_cfg.schema_version,
+            aliases=resolved_cfg.aliases,
+            min_inputs=resolved_cfg.min_inputs,
+            max_inputs=resolved_cfg.max_inputs,
+            has_side_effects=resolved_cfg.has_side_effects,
         )
 
     def to_op_schema(self) -> OpSchema:
@@ -921,6 +965,9 @@ def parse_op_schema_entry(
         outputs=spec.outputs,
         schema_version=spec.schema_version,
         aliases=spec.aliases,
+        min_inputs=spec.min_inputs,
+        max_inputs=spec.max_inputs,
+        has_side_effects=spec.has_side_effects,
     )
 
 

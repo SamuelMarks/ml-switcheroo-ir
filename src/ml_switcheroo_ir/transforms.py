@@ -27,13 +27,19 @@ from ml_switcheroo_ir.identifiers import NodeId, PortRef, is_non_bool_int
 from ml_switcheroo_ir.protocols import DeviceLikeProtocol
 from ml_switcheroo_ir.schema.custom_ops import (
     COLLECTIVE_OPS_REGISTRY,
+    CUSTOM_OPS_REGISTRY,
     STATE_OPS_REGISTRY,
+)
+from ml_switcheroo_ir.schema.framework_registries import (
+    CHEX_REGISTRY,
+    OPTAX_REGISTRY,
 )
 from ml_switcheroo_ir.shapes import (
     DimensionType,
     SymbolicConstraintTracker,
     SymInt,
     SymNode,
+    infer_op_output_dtype_result,
     infer_op_output_shape,
     normalize_axis,
 )
@@ -43,6 +49,7 @@ from ml_switcheroo_ir.typeclasses import (
     Eq,
     HashableWitness,
     Monoid,
+    Ok,
     Pretty,
     endo_monoid,
 )
@@ -195,8 +202,30 @@ def _clone_graph_envelope(
     )
 
 
+def _node_schema_has_side_effects(node: LogicalNode) -> bool:
+    """Return True if ``node`` resolves to an ``OpSchema`` declaring ``has_side_effects=True``.
+
+    Args:
+        node (LogicalNode): Graph node to inspect.
+
+    Returns:
+        bool: True when the resolved operator schema carries ``has_side_effects=True``.
+    """
+    if node.domain in ("chex", "ml.switcheroo.chex"):
+        chex_schema = CHEX_REGISTRY.get(node.op_type)
+        return chex_schema.has_side_effects if chex_schema is not None else True
+    if node.domain in ("optax", "ml.switcheroo.optax"):
+        optax_schema = OPTAX_REGISTRY.get(node.op_type)
+        return bool(optax_schema is not None and optax_schema.has_side_effects)
+    for reg in (CHEX_REGISTRY, CUSTOM_OPS_REGISTRY, OPTAX_REGISTRY):
+        cand = reg.get(node.op_type)
+        if cand is not None and cand.has_side_effects:
+            return True
+    return False
+
+
 def _is_side_effecting_node(node: LogicalNode, include_sources: bool = False) -> bool:
-    """Return True if a node has side effects, state mutation, or collective semantics.
+    """Return True if a node has side effects, state mutation, assertion, or collective semantics.
 
     Args:
         node (LogicalNode): Node to inspect.
@@ -207,6 +236,7 @@ def _is_side_effecting_node(node: LogicalNode, include_sources: bool = False) ->
     """
     is_effect = (
         bool(node.attributes.get("has_side_effect", False))
+        or bool(node.attributes.get("has_side_effects", False))
         or bool(node.attributes.get("side_effects", False))
         or bool(node.attributes.get("is_mutating", False))
         or node.op_type in SIDE_EFFECT_OPS
@@ -219,6 +249,7 @@ def _is_side_effecting_node(node: LogicalNode, include_sources: bool = False) ->
             "collective",
             "ml.switcheroo.collective",
         )
+        or _node_schema_has_side_effects(node)
     )
     if include_sources:
         return is_effect or node.op_type in NON_DETERMINISTIC_OPS
@@ -1621,6 +1652,94 @@ def _populate_split_output_specs(
     return specs
 
 
+def _resolve_multi_output_port_dtype(
+    inp_id: str,
+    new_nodes: Mapping[str, LogicalNode],
+) -> DType | None:
+    """Resolve ``DType`` for ``'node_id:port'`` or named multi-output SSA port in ``new_nodes``.
+
+    Args:
+        inp_id (str): Input token (``'node_id:port'`` or named output).
+        new_nodes (Mapping[str, LogicalNode]): Processed upstream nodes.
+
+    Returns:
+        DType | None: Resolved output port ``DType`` or ``None``.
+    """
+    node_part, sep, idx_part = inp_id.rpartition(":")
+    if sep and node_part in new_nodes and idx_part.isdigit():
+        prod = new_nodes[node_part]
+        port_idx = int(idx_part)
+        return prod.output_specs[port_idx].dtype if 0 <= port_idx < len(prod.output_specs) else prod.dtype
+    for prod in new_nodes.values():
+        if inp_id in prod.outputs:
+            port_idx = prod.outputs.index(inp_id)
+            return prod.output_specs[port_idx].dtype if 0 <= port_idx < len(prod.output_specs) else prod.dtype
+    return None
+
+
+def _resolve_input_dtype(
+    inp_id: str,
+    new_nodes: Mapping[str, LogicalNode],
+    input_specs: Mapping[str, TensorSpec] | None = None,
+    initializers: Mapping[str, InitializerValue] | None = None,
+) -> DType | None:
+    """Resolve upstream operand ``DType`` from preceding nodes, multi-output ports, or graph inputs.
+
+    Args:
+        inp_id (str): Input node ID or SSA value token.
+        new_nodes (Mapping[str, LogicalNode]): Processed upstream nodes.
+        input_specs (Mapping[str, TensorSpec] | None): Graph input tensor specifications.
+        initializers (Mapping[str, InitializerValue] | None): Graph constant initializers.
+
+    Returns:
+        DType | None: Resolved operand ``DType`` or ``None``.
+    """
+    direct = new_nodes.get(inp_id)
+    if direct is not None and direct.dtype is not None:
+        return direct.dtype
+    port_dt = _resolve_multi_output_port_dtype(inp_id, new_nodes)
+    if port_dt is not None:
+        return port_dt
+    if input_specs is not None and inp_id in input_specs:
+        return input_specs[inp_id].dtype
+    if initializers is not None and inp_id in initializers:
+        norm_init = _normalize_const_lists(initializers[inp_id])
+        if norm_init is not None:
+            return _infer_const_dtype(norm_init)
+    return None
+
+
+def _resolve_node_propagated_dtype(
+    node: LogicalNode,
+    effective_attrs: Mapping[str, AttributeValue],
+    new_nodes: Mapping[str, LogicalNode],
+    input_specs: Mapping[str, TensorSpec],
+    initializers: Mapping[str, InitializerValue],
+) -> DType | None:
+    """Propagate output ``DType`` for ``node`` when upstream dtypes or explicit dtype attributes exist.
+
+    Args:
+        node (LogicalNode): Target node.
+        effective_attrs (Mapping[str, AttributeValue]): Effective node attributes.
+        new_nodes (Mapping[str, LogicalNode]): Processed upstream nodes.
+        input_specs (Mapping[str, TensorSpec]): Graph input tensor specs.
+        initializers (Mapping[str, InitializerValue]): Graph initializers.
+
+    Returns:
+        DType | None: Preserved or inferred ``DType``, or ``None`` for untyped graphs.
+    """
+    if node.dtype is not None:
+        return node.dtype
+    if node.op_type == "Input" and node.id in input_specs:
+        return input_specs[node.id].dtype
+    inp_dtypes = [_resolve_input_dtype(inp, new_nodes, input_specs, initializers) for inp in node.inputs]
+    has_explicit_attr = any(effective_attrs.get(k) is not None for k in ("dtype", "to", "preferred_element_type"))
+    if not has_explicit_attr and all(dt is None for dt in inp_dtypes):
+        return None
+    dt_res = infer_op_output_dtype_result(node.op_type, inp_dtypes, effective_attrs, node_id=node.id)
+    return dt_res.value if isinstance(dt_res, Ok) else None
+
+
 def propagate_shapes_and_constants(graph: LogicalGraph) -> LogicalGraph:
     """Propagate statically computable tensor shapes and fold constant operations.
 
@@ -1692,7 +1811,11 @@ def propagate_shapes_and_constants(graph: LogicalGraph) -> LogicalGraph:
         updated_output_specs = _populate_split_output_specs(
             node, effective_attrs, inferred_shape, new_nodes, graph.input_specs, graph.initializers
         )
+        inferred_dtype = _resolve_node_propagated_dtype(
+            node, effective_attrs, new_nodes, graph.input_specs, graph.initializers
+        )
         new_nodes[node.id] = node.clone(
+            dtype=inferred_dtype,
             shape_metadata=inferred_shape,
             output_specs=updated_output_specs,
             subgraphs=transformed_subgraphs,

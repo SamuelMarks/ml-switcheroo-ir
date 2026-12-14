@@ -22,23 +22,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
 ]
-dynamic = ["version", "dependencies"]
-
-[project.optional-dependencies]
-format = ["black"]
-test = [
-    "black",
-    "pytest>=7.0",
-    "pytest-cov>=4.0",
-    "ruff",
-    "mypy",
-    "interrogate",
-    "build",
-    "hypothesis",
-    "jsonschema",
-    "onnx",
-    "griffe @ git+https://github.com/SamuelMarks/griffe.git@rest",
-]
+dynamic = ["version", "dependencies", "optional-dependencies"]
 
 [project.scripts]
 ml-switcheroo-ir = "ml_switcheroo_ir.cli:main"
@@ -55,6 +39,20 @@ allow-direct-references = true
 
 [tool.hatch.metadata.hooks.requirements_txt]
 files = ["requirements.txt"]
+
+[tool.hatch.metadata.hooks.requirements_txt.optional-dependencies]
+dev = ["requirements-dev.txt"]
+test = ["requirements-test.txt"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/tests",
+    "/scripts",
+    "/README.md",
+    "/pyproject.toml",
+    "/requirements*.txt",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ml_switcheroo_ir"]

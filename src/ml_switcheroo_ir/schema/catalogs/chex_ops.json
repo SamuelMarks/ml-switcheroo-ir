@@ -11,6 +11,7 @@
       "outputs": [
         "out"
       ],
+      "has_side_effects": true,
       "attributes": []
     },
     {
@@ -24,6 +25,7 @@
       "outputs": [
         "out"
       ],
+      "has_side_effects": true,
       "attributes": []
     },
     {
@@ -37,6 +39,7 @@
       "outputs": [
         "out"
       ],
+      "has_side_effects": true,
       "attributes": []
     },
     {
@@ -49,6 +52,7 @@
       "outputs": [
         "out"
       ],
+      "has_side_effects": true,
       "attributes": [
         {
           "name": "dims",
@@ -68,6 +72,7 @@
       "outputs": [
         "out"
       ],
+      "has_side_effects": true,
       "attributes": [
         {
           "name": "rtol",
@@ -78,6 +83,93 @@
         {
           "name": "atol",
           "type": "float",
+          "required": false,
+          "default": null
+        }
+      ]
+    },
+    {
+      "name": "AssertAllFinite",
+      "domain": "chex",
+      "version": 1,
+      "inputs": [
+        "tree_like"
+      ],
+      "outputs": [
+        "out"
+      ],
+      "min_inputs": 1,
+      "max_inputs": 16,
+      "has_side_effects": true,
+      "attributes": [],
+      "aliases": [
+        "assert_tree_all_finite",
+        "assert_trees_all_finite"
+      ]
+    },
+    {
+      "name": "AssertRank",
+      "domain": "chex",
+      "version": 1,
+      "inputs": [
+        "inputs",
+        "expected_ranks"
+      ],
+      "outputs": [
+        "out"
+      ],
+      "min_inputs": 1,
+      "max_inputs": 16,
+      "has_side_effects": true,
+      "attributes": [
+        {
+          "name": "expected_ranks",
+          "type": "Any",
+          "required": false,
+          "default": null
+        }
+      ]
+    },
+    {
+      "name": "AssertShape",
+      "domain": "chex",
+      "version": 1,
+      "inputs": [
+        "inputs",
+        "expected_shapes"
+      ],
+      "outputs": [
+        "out"
+      ],
+      "min_inputs": 1,
+      "max_inputs": 16,
+      "has_side_effects": true,
+      "attributes": [
+        {
+          "name": "expected_shapes",
+          "type": "Any",
+          "required": false,
+          "default": null
+        }
+      ]
+    },
+    {
+      "name": "AssertEqualShape",
+      "domain": "chex",
+      "version": 1,
+      "inputs": [
+        "inputs"
+      ],
+      "outputs": [
+        "out"
+      ],
+      "min_inputs": 1,
+      "max_inputs": 16,
+      "has_side_effects": true,
+      "attributes": [
+        {
+          "name": "dims",
+          "type": "List[int]",
           "required": false,
           "default": null
         }

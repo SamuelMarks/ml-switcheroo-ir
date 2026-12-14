@@ -517,6 +517,7 @@ def _lookup_snapshot_api_metadata(framework: str, api_path: str, symbol: str) ->
         tuple[str, str]: Tuple of ``(signature, docstring)``.
     """
     from ml_switcheroo_ir.snapshots import get_effective_snapshot_dir
+    from ml_switcheroo_ir.validation.grounding import TargetFileDiscovererProtocol
 
     try:
         from ml_ecosystem_snapshots.grounding.engine import GroundingEngine
@@ -524,15 +525,16 @@ def _lookup_snapshot_api_metadata(framework: str, api_path: str, symbol: str) ->
         snap_dir = get_effective_snapshot_dir()
         base_dirs = [snap_dir] if os.path.isdir(snap_dir) else None
         engine = GroundingEngine(base_dirs=base_dirs)
-        ref = engine.get_symbol(framework, api_path) or engine.get_symbol(framework, symbol)
-        if ref is not None:
-            sig = _format_snapshot_signature(ref)
-            doc = "No docstring available."
-            if ref.docstring:
-                doc = ref.docstring.strip().split(_NL * 2)[0].replace(_NL, " ")
-                if len(doc) > 150:
-                    doc = doc[:147] + "..."
-            return sig, doc
+        if not isinstance(engine, TargetFileDiscovererProtocol) or bool(engine._discover_target_files(framework)):
+            ref = engine.get_symbol(framework, api_path) or engine.get_symbol(framework, symbol)
+            if ref is not None:
+                sig = _format_snapshot_signature(ref)
+                doc = "No docstring available."
+                if ref.docstring:
+                    doc = ref.docstring.strip().split(_NL * 2)[0].replace(_NL, " ")
+                    if len(doc) > 150:
+                        doc = doc[:147] + "..."
+                return sig, doc
     except (ImportError, SyntaxError, AttributeError, KeyError, OSError, ValueError, TypeError, RuntimeError):
         pass
     return "Unknown", "No docstring available."

@@ -616,7 +616,7 @@ export_schemas(out_dir="dist/schemas", include_typescript=True)
 
 ### Algebraic Typeclasses, Phantom Proofs & Total Outcomes
 
-`ml-switcheroo-ir` (`v0.0.9`) provides explicit GHC Core-inspired typeclass witness dictionaries (`ml_switcheroo_ir.typeclasses`), zero-cost refined identifiers (`ml_switcheroo_ir.identifiers`), closed ADTs (`IrDomainError`, `SymExpr`, `AttrTerm`, `NonEmpty`), deeply immutable `FrozenLogicalGraph` snapshots (`freeze_graph` / `thaw_graph`), proof-preserving `AcyclicGraphPass` pipelines, extensible `ShapeInferenceRuleRegistry` (`DEFAULT_SHAPE_RULE_REGISTRY`), and covariant cumulative `ProvenGraph` witnesses (`ml_switcheroo_ir.proofs`):
+`ml-switcheroo-ir` (`v0.0.10`) provides explicit GHC Core-inspired typeclass witness dictionaries (`ml_switcheroo_ir.typeclasses`), zero-cost refined identifiers (`ml_switcheroo_ir.identifiers`), pure canonical operator domain resolution (`resolve_canonical_op_domain`), closed ADTs (`IrDomainError`, `SymExpr`, `AttrTerm`, `NonEmpty`), deeply immutable `FrozenLogicalGraph` snapshots (`freeze_graph` / `thaw_graph`), proof-preserving `AcyclicGraphPass` pipelines, extensible `ShapeInferenceRuleRegistry` (`DEFAULT_SHAPE_RULE_REGISTRY`), and covariant cumulative `ProvenGraph` witnesses (`ml_switcheroo_ir.proofs`):
 
 ```python
 from ml_switcheroo_ir import (

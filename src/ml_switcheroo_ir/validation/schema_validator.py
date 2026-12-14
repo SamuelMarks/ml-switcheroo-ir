@@ -63,6 +63,10 @@ from ml_switcheroo_ir.validation.distributed import (
     validate_sharding_node,
     validate_sharding_propagation_graph,
 )
+from ml_switcheroo_ir.validation.eager_fastpath import (
+    can_use_single_node_logical_fastpath,
+    validate_single_node_logical_fast,
+)
 from ml_switcheroo_ir.validation.hardware import (
     HARDWARE_SEMANTICS_BY_DOMAIN,
     validate_isa_instruction_node,
@@ -283,7 +287,14 @@ _OPTIONAL_TRAILING_MIN_INPUTS: dict[str, int] = {
     "ReduceMin": 1,
     "ReduceProd": 1,
     "ScaledDotProductAttention": 3,
+    "GroupedQueryAttention": 3,
+    "MultiHeadAttention": 3,
     "RoPE": 1,
+    "Rope": 1,
+    "GeGLU": 1,
+    "SwiGLU": 1,
+    "ReduceWindow": 1,
+    "FullLike": 1,
     "Where": 3,
 }
 
@@ -898,6 +909,8 @@ class Validator:
         Returns:
             list[ValidationError]: A list of all aggregated errors.
         """
+        if not populate_defaults and can_use_single_node_logical_fastpath(graph, self.grounding_validator is not None):
+            return validate_single_node_logical_fast(self, graph)
         return self._filter_by_level(
             self._validate_graph_recursive(graph, populate_defaults=populate_defaults, outer_scope=None)
         )
@@ -927,6 +940,8 @@ class Validator:
     ) -> Validation[NonEmpty[ValidationError], ProvenGraph[SchemaValidPhase]]:
         """Applicatively validate ``graph`` without short-circuiting and mint ``ProvenGraph[SchemaValidPhase]``.
 
+        Uses a minimal-allocation fast-path on 1-node eager micro-graphs when ``populate_defaults`` is False.
+
         Args:
             graph (LogicalGraph): Computation graph to validate.
             populate_defaults (bool): Whether to populate missing default attributes on the cloned snapshot.
@@ -936,12 +951,20 @@ class Validator:
                 ``Valid`` proven graph when zero diagnostics pass active ``self.level`` filter,
                 or ``Invalid`` non-empty batch of all accumulated ``ValidationError`` items.
         """
-        cloned = graph.clone()
+        if not populate_defaults and can_use_single_node_logical_fastpath(graph, self.grounding_validator is not None):
+            errs_fast = validate_single_node_logical_fast(self, graph)
+            proven_fast: ProvenGraph[SchemaValidPhase] = ProvenGraph.mint(
+                graph,
+                ordered_nodes=tuple(graph.nodes.values()),
+            )
+            return from_error_sequence(errs_fast, proven_fast)
+
+        target = graph.clone() if populate_defaults else graph
         composite = combine_rules(self.build_graph_rules(populate_defaults=populate_defaults), name="validate_graph")
-        errs = errors_from_validation(composite.run(cloned))
+        errs = errors_from_validation(composite.run(target))
         proven: ProvenGraph[SchemaValidPhase] = ProvenGraph.mint(
-            cloned,
-            ordered_nodes=tuple(cloned.nodes.values()),
+            target,
+            ordered_nodes=tuple(target.nodes.values()),
         )
         return from_error_sequence(errs, proven)
 
@@ -1077,11 +1100,15 @@ class Validator:
         if node.domain in ("amd_rdna", "rdna", "nvidia_sass", "sass", "webgpu_wgsl", "wgsl", "nvidia_ptx", "ptx"):
             return []
         schema = self._get_schema(node)
-        if schema is None or not schema.inputs:
+        if schema is None or (not schema.inputs and schema.max_inputs is None):
             return []
 
-        max_arity = len(schema.inputs)
-        min_arity = min(_OPTIONAL_TRAILING_MIN_INPUTS.get(node.op_type, max_arity), max_arity)
+        max_arity = schema.max_inputs if schema.max_inputs is not None else len(schema.inputs)
+        min_arity = (
+            schema.min_inputs
+            if schema.min_inputs is not None
+            else min(_OPTIONAL_TRAILING_MIN_INPUTS.get(node.op_type, max_arity), max_arity)
+        )
         got = len(node.inputs)
         if got < min_arity:
             return [

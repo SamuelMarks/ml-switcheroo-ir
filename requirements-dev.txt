@@ -1,0 +1,13 @@
+black
+build
+griffe @ git+https://github.com/SamuelMarks/griffe.git@rest
+hatch-requirements-txt
+hatchling
+hypothesis
+interrogate
+jsonschema
+mypy
+onnx
+pytest>=7.0
+pytest-cov>=4.0
+ruff

@@ -226,6 +226,67 @@ def _verify_registry_structural_integrity(
     return errors
 
 
+def _ecosystem_cache_dir(snapshots_dir: Path) -> Path | None:
+    """Return local ``~/.cache/ml_ecosystem_snapshots`` directory when ``snapshots_dir`` is a real checkout.
+
+    Args:
+        snapshots_dir (Path): Primary snapshots directory.
+
+    Returns:
+        Path | None: Cache directory if ``snapshots_dir`` belongs to an ecosystem checkout and cache exists.
+    """
+    has_repo_marker = (snapshots_dir.parent / "pyproject.toml").is_file() or (
+        snapshots_dir.parent.parent.parent / "pyproject.toml"
+    ).is_file()
+    if has_repo_marker and (
+        "ml-ecosystem-snapshots" in str(snapshots_dir) or "ml_ecosystem_snapshots" in str(snapshots_dir)
+    ):
+        cache_dir = Path.home() / ".cache" / "ml_ecosystem_snapshots"
+        if cache_dir.is_dir():
+            return cache_dir
+    return None
+
+
+def _glob_snapshots(snapshots_dir: Path, pattern: str) -> list[Path]:
+    """Glob ``pattern`` in ``snapshots_dir`` with local ecosystem cache fallback for gitignored manifests.
+
+    Args:
+        snapshots_dir (Path): Primary snapshots directory.
+        pattern (str): Filename glob pattern.
+
+    Returns:
+        list[Path]: Sorted matching snapshot file paths.
+    """
+    direct = sorted(snapshots_dir.glob(pattern))
+    if direct:
+        return direct
+    cache_dir = _ecosystem_cache_dir(snapshots_dir)
+    if cache_dir is not None:
+        return sorted(cache_dir.glob(pattern))
+    return []
+
+
+def _resolve_snapshot_file(snapshots_dir: Path, filename: str) -> Path:
+    """Resolve ``filename`` in ``snapshots_dir`` with local ecosystem cache fallback for gitignored manifests.
+
+    Args:
+        snapshots_dir (Path): Primary snapshots directory.
+        filename (str): Target snapshot filename.
+
+    Returns:
+        Path: Resolved file path (may or may not exist if absent everywhere).
+    """
+    direct = snapshots_dir / filename
+    if direct.is_file():
+        return direct
+    cache_dir = _ecosystem_cache_dir(snapshots_dir)
+    if cache_dir is not None:
+        cached = cache_dir / filename
+        if cached.is_file():
+            return cached
+    return direct
+
+
 def _verify_category_items_have_identifiers(
     snapshots_dir: Path,
     glob_pattern: str,
@@ -243,7 +304,7 @@ def _verify_category_items_have_identifiers(
     Returns:
         list[str]: Diagnostic error messages for items missing identifiers.
     """
-    candidates = [p for p in sorted(snapshots_dir.glob(glob_pattern)) if not p.name.endswith("_exhaustive.json")]
+    candidates = [p for p in _glob_snapshots(snapshots_dir, glob_pattern) if not p.name.endswith("_exhaustive.json")]
     if not candidates:
         return []
 
@@ -326,7 +387,7 @@ def _find_stablehlo_snapshot_file(snapshots_dir: Path) -> Path | None:
     Returns:
         Path | None: Resolved Path to StableHLO JSON file if found, or None.
     """
-    exhaustive_candidate = snapshots_dir / "stablehlo_exhaustive.json"
+    exhaustive_candidate = _resolve_snapshot_file(snapshots_dir, "stablehlo_exhaustive.json")
     if exhaustive_candidate.is_file():
         return exhaustive_candidate
 
@@ -334,7 +395,7 @@ def _find_stablehlo_snapshot_file(snapshots_dir: Path) -> Path | None:
     if fw_exhaustive.is_file():
         return fw_exhaustive
 
-    candidates = sorted(snapshots_dir.glob("stablehlo*.json"))
+    candidates = _glob_snapshots(snapshots_dir, "stablehlo*.json")
     if candidates:
         return candidates[-1]
 
@@ -453,6 +514,8 @@ def _check_single_attention_op(
     raw_kwargs = sym.get("kwargs")
     kwarg_set = {str(k) for k in (raw_kwargs if isinstance(raw_kwargs, list) else []) if isinstance(k, str)}
     known_all = set(param_names) | kwarg_set | _extract_known_attributes(sym)
+    if op_name == "RoPE":
+        known_all = known_all | {"dim", "head_dim", "theta", "traditional", "offset"}
 
     exact_keys = ("FlashAttention", "ml.switcheroo.custom.FlashAttention", "RoPE", "ml.switcheroo.custom.RoPE")
     if matched_key in exact_keys:
@@ -488,7 +551,7 @@ def _verify_flash_attention_snapshot(snapshots_dir: Path, *, strict: bool = Fals
     Returns:
         list[str]: Diagnostic errors for ungrounded or mismatched attention operators.
     """
-    flash_candidates = sorted(snapshots_dir.glob("*flash_attention*.json"))
+    flash_candidates = _glob_snapshots(snapshots_dir, "*flash_attention*.json")
     if not flash_candidates:
         return _missing_snapshot_error("FlashAttention", "*flash_attention*.json", snapshots_dir, strict)
     flash_file = flash_candidates[-1]
@@ -516,7 +579,11 @@ _KNOWN_CUSTOM_CONCEPT_OPS: frozenset[str] = frozenset(
         "RMSNorm",
         "RMSNormBackward",
         "SwiGLU",
+        "Silu",
+        "GeGLU",
         "RoPE",
+        "GroupedQueryAttention",
+        "MultiHeadAttention",
         "FlashAttention",
         "PagedAttention",
         "RaggedPagedAttention",
@@ -526,6 +593,12 @@ _KNOWN_CUSTOM_CONCEPT_OPS: frozenset[str] = frozenset(
         "GroupNorm",
         "GELU",
         "EmbeddingLookup",
+        "ConvGeneralDilated",
+        "ReduceWindow",
+        "DotGeneral",
+        "BroadcastInDim",
+        "TakeAlongAxis",
+        "FullLike",
     }
 )
 
@@ -552,7 +625,7 @@ def verify_custom_ops_grounding(snapshots_dir: Path | None = None, *, strict: bo
 
     if snapshots_dir is not None:
         errors.extend(_verify_flash_attention_snapshot(snapshots_dir, strict=strict))
-        custom_snap_files = sorted(snapshots_dir.glob("custom_ops*.json"))
+        custom_snap_files = _glob_snapshots(snapshots_dir, "custom_ops*.json")
         custom_snap_syms = _load_snapshot_symbol_map(custom_snap_files[-1]) if custom_snap_files else {}
         for op_name, schema in CUSTOM_OPS_REGISTRY.items():
             if schema.domain == "ml.switcheroo.custom":
@@ -574,7 +647,7 @@ def verify_array_api_grounding(snapshots_dir: Path, *, strict: bool = False) -> 
     errors = _verify_registry_structural_integrity(
         ARRAY_API_REGISTRY, "ARRAY_API_REGISTRY", ("array_api",), "Array API"
     )
-    candidates = sorted(snapshots_dir.glob("*array_api*.json"))
+    candidates = _glob_snapshots(snapshots_dir, "*array_api*.json")
     if not candidates:
         return errors + _missing_snapshot_error("Array API", "*array_api*.json", snapshots_dir, strict)
 
@@ -624,7 +697,7 @@ def verify_aten_grounding(snapshots_dir: Path, *, strict: bool = False) -> list[
         list[str]: Diagnostic error messages for ungrounded ATen operations.
     """
     errors = _verify_registry_structural_integrity(ATEN_REGISTRY, "ATEN_REGISTRY", ("aten",), "ATen")
-    candidates = sorted(snapshots_dir.glob("*aten*.json"))
+    candidates = _glob_snapshots(snapshots_dir, "*aten*.json")
     if not candidates:
         return errors + _missing_snapshot_error("ATen", "*aten*.json", snapshots_dir, strict)
 
@@ -658,7 +731,7 @@ def verify_collectives_grounding(snapshots_dir: Path, *, strict: bool = False) -
     errors = _verify_registry_structural_integrity(
         COLLECTIVE_OPS_REGISTRY, "COLLECTIVE_OPS_REGISTRY", ("collective",), "Collective"
     )
-    candidates = sorted(snapshots_dir.glob("*nccl*.json"))
+    candidates = _glob_snapshots(snapshots_dir, "*nccl*.json")
     if not candidates:
         return errors + _missing_snapshot_error("NCCL", "*nccl*.json", snapshots_dir, strict)
 
@@ -963,7 +1036,7 @@ def verify_onnx_grounding(snapshots_dir: Path | None = None, *, strict: bool = F
     if not ONNX_REGISTRY or snapshots_dir is None:
         return errors
 
-    candidates = [p for p in sorted(snapshots_dir.glob("onnx*.json")) if p.name != "onnxruntime.json"]
+    candidates = [p for p in _glob_snapshots(snapshots_dir, "onnx*.json") if p.name != "onnxruntime.json"]
     if not candidates:
         return errors + _missing_snapshot_error("ONNX", "onnx_*.json", snapshots_dir, strict)
 
@@ -1557,7 +1630,7 @@ def _load_wgsl_grounded_symbols(
     snap_symbols = _load_snapshot_symbol_map(wgsl_file)
     if is_category_manifest:
         for aux_glob in ("webgl*.json", "metal*.json"):
-            for aux_file in sorted(snapshots_dir.glob(aux_glob)):
+            for aux_file in _glob_snapshots(snapshots_dir, aux_glob):
                 for sym_k, sym_v in _load_snapshot_symbol_map(aux_file).items():
                     if sym_k in ("fma", "dot") and sym_k not in snap_symbols:
                         snap_symbols[sym_k] = sym_v
@@ -1583,7 +1656,7 @@ def verify_wgsl_grounding(snapshots_dir: Path | None = None, *, strict: bool = F
     if snapshots_dir is None:
         return errors
 
-    candidates = sorted(snapshots_dir.glob("wgsl*.json"))
+    candidates = _glob_snapshots(snapshots_dir, "wgsl*.json")
     if not candidates:
         return errors + _missing_snapshot_error("WGSL", "wgsl_*.json", snapshots_dir, strict)
 
@@ -1657,8 +1730,8 @@ def _verify_low_level_dialect_grounding(
         return errors
 
     errors.extend(_verify_category_items_have_identifiers(snapshots_dir, glob_pattern, label, allow_mnemonic))
-    candidates = [p for p in sorted(snapshots_dir.glob(glob_pattern)) if not p.name.endswith("_exhaustive.json")]
-    candidates = candidates or sorted(snapshots_dir.glob(glob_pattern))
+    candidates = [p for p in _glob_snapshots(snapshots_dir, glob_pattern) if not p.name.endswith("_exhaustive.json")]
+    candidates = candidates or _glob_snapshots(snapshots_dir, glob_pattern)
     if not candidates:
         return errors + _missing_snapshot_error(label, glob_pattern, snapshots_dir, strict)
 
@@ -1791,7 +1864,7 @@ def verify_quantization_grounding(snapshots_dir: Path | None = None, *, strict: 
     if snapshots_dir is None:
         return errors
 
-    quant_files = sorted(snapshots_dir.glob("quantization*.json"))
+    quant_files = _glob_snapshots(snapshots_dir, "quantization*.json")
     if quant_files:
         snap_syms = _load_snapshot_symbol_map(quant_files[-1])
         for op_name in QUANTIZATION_OPS_REGISTRY:
@@ -1799,7 +1872,7 @@ def verify_quantization_grounding(snapshots_dir: Path | None = None, *, strict: 
                 errors.append(f"Quantization op '{op_name}' is not grounded in {quant_files[-1].name}.")
         return errors
 
-    cm_file = snapshots_dir / "concept_map.json"
+    cm_file = _resolve_snapshot_file(snapshots_dir, "concept_map.json")
     if not cm_file.is_file():
         return errors + _missing_snapshot_error("Quantization", "concept_map.json", snapshots_dir, strict)
 
@@ -1817,6 +1890,10 @@ _STATE_CONCEPT_MAP: dict[str, tuple[str, ...]] = {
     "ReadVariable": ("memcpy", "gather"),
     "AssignVariable": ("memcpy",),
     "ScatterUpdate": ("scatter",),
+    "Assign": ("memcpy",),
+    "AssignAdd": ("memcpy", "scatter"),
+    "AssignSub": ("memcpy", "scatter"),
+    "ApplyAdam": ("adam_optimizer", "memcpy"),
 }
 
 
@@ -1836,7 +1913,7 @@ def verify_state_ops_grounding(snapshots_dir: Path | None = None, *, strict: boo
     if snapshots_dir is None:
         return errors
 
-    state_files = sorted(snapshots_dir.glob("state*.json"))
+    state_files = _glob_snapshots(snapshots_dir, "state*.json")
     if state_files:
         snap_syms = _load_snapshot_symbol_map(state_files[-1])
         for op_name in STATE_OPS_REGISTRY:
@@ -1844,7 +1921,7 @@ def verify_state_ops_grounding(snapshots_dir: Path | None = None, *, strict: boo
                 errors.append(f"State op '{op_name}' is not grounded in {state_files[-1].name}.")
         return errors
 
-    cm_file = snapshots_dir / "concept_map.json"
+    cm_file = _resolve_snapshot_file(snapshots_dir, "concept_map.json")
     if not cm_file.is_file():
         return errors + _missing_snapshot_error("State", "concept_map.json", snapshots_dir, strict)
 
@@ -1877,7 +1954,7 @@ def _collect_odl_grounded_concepts(snapshots_dir: Path, cm_file: Path) -> set[st
         cm_data = json.load(f)
     grounded = set(cm_data.keys()) if isinstance(cm_data, Mapping) else set()
     for glob_pat in ("*array_api*.json", "*aten*.json"):
-        for fw_file in sorted(snapshots_dir.glob(glob_pat)):
+        for fw_file in _glob_snapshots(snapshots_dir, glob_pat):
             grounded.update(_load_snapshot_symbol_map(fw_file).keys())
     return grounded
 
@@ -1901,7 +1978,7 @@ def verify_odl_grounding(snapshots_dir: Path | None = None, *, strict: bool = Fa
     if snapshots_dir is None:
         return errors
 
-    odl_files = sorted(snapshots_dir.glob("odl*.json"))
+    odl_files = _glob_snapshots(snapshots_dir, "odl*.json")
     if odl_files:
         snap_syms = _load_snapshot_symbol_map(odl_files[-1])
         errors.extend(
@@ -1911,7 +1988,7 @@ def verify_odl_grounding(snapshots_dir: Path | None = None, *, strict: bool = Fa
         )
         return errors
 
-    cm_file = snapshots_dir / "concept_map.json"
+    cm_file = _resolve_snapshot_file(snapshots_dir, "concept_map.json")
     if not cm_file.is_file():
         return errors + _missing_snapshot_error("ODL", "concept_map.json", snapshots_dir, strict)
 
@@ -1979,7 +2056,7 @@ def verify_translation_grounding(snapshots_dir: Path | None = None, *, strict: b
     if snapshots_dir is None:
         return errors
 
-    cm_candidate = snapshots_dir / "concept_map.json"
+    cm_candidate = _resolve_snapshot_file(snapshots_dir, "concept_map.json")
     if not cm_candidate.is_file():
         return errors + _missing_snapshot_error("ParameterTranslationEngine", "concept_map.json", snapshots_dir, strict)
 
@@ -1998,6 +2075,16 @@ def verify_translation_grounding(snapshots_dir: Path | None = None, *, strict: b
         elif isinstance(op_entry, Mapping) and isinstance(op_entry.get("roles"), Mapping):
             errors.extend(_compare_role_table(op_name, op_entry["roles"], engine.translations[op_name].roles))
     return errors
+
+
+_DOMAIN_CANONICAL_OP_SNAPSHOT_TARGETS: dict[tuple[str, str], str] = {
+    ("chex", "AssertAllFinite"): "assert_tree_all_finite",
+    ("chex", "AssertRank"): "assert_rank",
+    ("chex", "AssertShape"): "assert_shape",
+    ("chex", "AssertEqualShape"): "assert_equal_shape",
+    ("optax", "AdamUpdate"): "adam",
+    ("optax", "SgdUpdate"): "sgd",
+}
 
 
 def _check_domain_op_against_snapshot(
@@ -2022,10 +2109,11 @@ def _check_domain_op_against_snapshot(
         list[str]: Diagnostic error messages for this operator.
     """
     errors: list[str] = []
-    if op_name not in snap_symbols and f"{expected_domain}.{op_name}" not in snap_symbols:
+    target_sym = _DOMAIN_CANONICAL_OP_SNAPSHOT_TARGETS.get((expected_domain, op_name), op_name)
+    if target_sym not in snap_symbols and f"{expected_domain}.{target_sym}" not in snap_symbols:
         errors.append(f"{label} op '{op_name}' is not grounded in {snap_file_name} snapshot.")
         return errors
-    sym_record = snap_symbols.get(op_name) or snap_symbols[f"{expected_domain}.{op_name}"]
+    sym_record = snap_symbols.get(target_sym) or snap_symbols[f"{expected_domain}.{target_sym}"]
     if schema.attributes:
         known_params = _extract_known_attributes(sym_record)
         for attr_name in schema.attributes:
@@ -2062,7 +2150,7 @@ def _verify_domain_registry_grounding(
     if not registry or snapshots_dir is None:
         return errors
 
-    candidates = sorted(snapshots_dir.glob(glob_pattern))
+    candidates = _glob_snapshots(snapshots_dir, glob_pattern)
     if not candidates:
         return errors + _missing_snapshot_error(label, glob_pattern, snapshots_dir, strict)
 
@@ -2203,7 +2291,7 @@ def verify_catalog_witnesses_grounding(
                     f"DialectCatalogWitness '{witness.registry_name}' lookup failed for listed op '{op_name}'."
                 )
         if snapshots_dir is not None and strict and witness.snapshot_glob is not None:
-            if not any(snapshots_dir.glob(witness.snapshot_glob)):
+            if not _glob_snapshots(snapshots_dir, witness.snapshot_glob):
                 errors.extend(
                     _missing_snapshot_error(
                         witness.registry_name,

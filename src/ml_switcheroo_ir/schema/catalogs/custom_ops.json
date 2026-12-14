@@ -18,6 +18,10 @@
           "required": false,
           "default": 1e-06
         }
+      ],
+      "aliases": [
+        "RmsNorm",
+        "rms_norm"
       ]
     },
     {
@@ -30,6 +34,8 @@
       "outputs": [
         "Y"
       ],
+      "min_inputs": 1,
+      "max_inputs": 2,
       "attributes": [
         {
           "name": "dim",
@@ -37,6 +43,59 @@
           "required": false,
           "default": -1
         }
+      ],
+      "aliases": [
+        "swiglu"
+      ]
+    },
+    {
+      "name": "Silu",
+      "domain": "ml.switcheroo.custom",
+      "version": 1,
+      "inputs": [
+        "X"
+      ],
+      "outputs": [
+        "Y"
+      ],
+      "min_inputs": 1,
+      "max_inputs": 1,
+      "attributes": [],
+      "aliases": [
+        "SiLU",
+        "silu",
+        "swish"
+      ]
+    },
+    {
+      "name": "GeGLU",
+      "domain": "ml.switcheroo.custom",
+      "version": 1,
+      "inputs": [
+        "X",
+        "gate"
+      ],
+      "outputs": [
+        "Y"
+      ],
+      "min_inputs": 1,
+      "max_inputs": 2,
+      "attributes": [
+        {
+          "name": "dim",
+          "type": "int",
+          "required": false,
+          "default": -1
+        },
+        {
+          "name": "approximate",
+          "type": "str",
+          "required": false,
+          "default": "none"
+        }
+      ],
+      "aliases": [
+        "geglu"
       ]
     },
     {
@@ -51,13 +110,145 @@
       "outputs": [
         "Y"
       ],
+      "min_inputs": 1,
+      "max_inputs": 3,
       "attributes": [
         {
           "name": "dim",
           "type": "int",
           "required": false,
           "default": -1
+        },
+        {
+          "name": "head_dim",
+          "type": "int",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "theta",
+          "type": "float",
+          "required": false,
+          "default": 10000.0
+        },
+        {
+          "name": "traditional",
+          "type": "bool",
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "offset",
+          "type": "int",
+          "required": false,
+          "default": 0
         }
+      ],
+      "aliases": [
+        "Rope",
+        "rope"
+      ]
+    },
+    {
+      "name": "GroupedQueryAttention",
+      "domain": "ml.switcheroo.custom",
+      "version": 1,
+      "inputs": [
+        "Q",
+        "K",
+        "V",
+        "attn_mask"
+      ],
+      "outputs": [
+        "attn_out"
+      ],
+      "min_inputs": 3,
+      "max_inputs": 4,
+      "attributes": [
+        {
+          "name": "num_heads",
+          "type": "int",
+          "required": false,
+          "default": 1
+        },
+        {
+          "name": "num_kv_heads",
+          "type": "int",
+          "required": false,
+          "default": 1
+        },
+        {
+          "name": "scale",
+          "type": "float",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "causal",
+          "type": "bool",
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "soft_cap",
+          "type": "float",
+          "required": false,
+          "default": null
+        }
+      ],
+      "aliases": [
+        "grouped_query_attention"
+      ]
+    },
+    {
+      "name": "MultiHeadAttention",
+      "domain": "ml.switcheroo.custom",
+      "version": 1,
+      "inputs": [
+        "Q",
+        "K",
+        "V",
+        "attn_mask"
+      ],
+      "outputs": [
+        "attn_out"
+      ],
+      "min_inputs": 3,
+      "max_inputs": 4,
+      "attributes": [
+        {
+          "name": "num_heads",
+          "type": "int",
+          "required": false,
+          "default": 1
+        },
+        {
+          "name": "scale",
+          "type": "float",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "causal",
+          "type": "bool",
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "is_causal",
+          "type": "bool",
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "normalize_qk",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "aliases": [
+        "multi_head_attention"
       ]
     },
     {
@@ -211,6 +402,8 @@
       "outputs": [
         "output"
       ],
+      "min_inputs": 3,
+      "max_inputs": 4,
       "attributes": [
         {
           "name": "scale",
@@ -312,6 +505,9 @@
           "required": false,
           "default": "none"
         }
+      ],
+      "aliases": [
+        "gelu"
       ]
     },
     {
@@ -360,6 +556,288 @@
           "required": false,
           "default": 1e-06
         }
+      ]
+    },
+    {
+      "name": "ConvGeneralDilated",
+      "domain": "ml.switcheroo.custom",
+      "version": 1,
+      "inputs": [
+        "lhs",
+        "rhs"
+      ],
+      "outputs": [
+        "output"
+      ],
+      "min_inputs": 2,
+      "max_inputs": 2,
+      "attributes": [
+        {
+          "name": "window_strides",
+          "type": "List[int]",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "padding",
+          "type": "Any",
+          "required": false,
+          "default": "VALID"
+        },
+        {
+          "name": "lhs_dilation",
+          "type": "List[int]",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "rhs_dilation",
+          "type": "List[int]",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "dimension_numbers",
+          "type": "Any",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "feature_group_count",
+          "type": "int",
+          "required": false,
+          "default": 1
+        },
+        {
+          "name": "batch_group_count",
+          "type": "int",
+          "required": false,
+          "default": 1
+        },
+        {
+          "name": "precision",
+          "type": "Any",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "preferred_element_type",
+          "type": "DType",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "config",
+          "type": "Any",
+          "required": false,
+          "default": null
+        }
+      ],
+      "aliases": [
+        "conv_general_dilated"
+      ]
+    },
+    {
+      "name": "ReduceWindow",
+      "domain": "ml.switcheroo.custom",
+      "version": 1,
+      "inputs": [
+        "operand",
+        "init_value"
+      ],
+      "outputs": [
+        "output"
+      ],
+      "min_inputs": 1,
+      "max_inputs": 2,
+      "attributes": [
+        {
+          "name": "window_dimensions",
+          "type": "List[int]",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "window_strides",
+          "type": "List[int]",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "padding",
+          "type": "Any",
+          "required": false,
+          "default": "VALID"
+        },
+        {
+          "name": "base_dilation",
+          "type": "List[int]",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "window_dilation",
+          "type": "List[int]",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "computation",
+          "type": "str",
+          "required": false,
+          "default": "max"
+        },
+        {
+          "name": "init_value",
+          "type": "Any",
+          "required": false,
+          "default": null
+        }
+      ],
+      "aliases": [
+        "reduce_window"
+      ]
+    },
+    {
+      "name": "DotGeneral",
+      "domain": "ml.switcheroo.custom",
+      "version": 1,
+      "inputs": [
+        "lhs",
+        "rhs"
+      ],
+      "outputs": [
+        "output"
+      ],
+      "min_inputs": 2,
+      "max_inputs": 2,
+      "attributes": [
+        {
+          "name": "dimension_numbers",
+          "type": "Any",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "dot_dimension_numbers",
+          "type": "dict",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "precision",
+          "type": "Any",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "preferred_element_type",
+          "type": "DType",
+          "required": false,
+          "default": null
+        }
+      ],
+      "aliases": [
+        "dot_general"
+      ]
+    },
+    {
+      "name": "BroadcastInDim",
+      "domain": "ml.switcheroo.custom",
+      "version": 1,
+      "inputs": [
+        "operand"
+      ],
+      "outputs": [
+        "output"
+      ],
+      "min_inputs": 1,
+      "max_inputs": 1,
+      "attributes": [
+        {
+          "name": "shape",
+          "type": "list",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "output_shape",
+          "type": "list",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "broadcast_dimensions",
+          "type": "List[int]",
+          "required": false,
+          "default": null
+        }
+      ],
+      "aliases": [
+        "broadcast_in_dim"
+      ]
+    },
+    {
+      "name": "TakeAlongAxis",
+      "domain": "ml.switcheroo.custom",
+      "version": 1,
+      "inputs": [
+        "arr",
+        "indices"
+      ],
+      "outputs": [
+        "output"
+      ],
+      "min_inputs": 2,
+      "max_inputs": 2,
+      "attributes": [
+        {
+          "name": "axis",
+          "type": "int",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "mode",
+          "type": "str",
+          "required": false,
+          "default": null
+        }
+      ],
+      "aliases": [
+        "take_along_axis"
+      ]
+    },
+    {
+      "name": "FullLike",
+      "domain": "ml.switcheroo.custom",
+      "version": 1,
+      "inputs": [
+        "input",
+        "fill_value"
+      ],
+      "outputs": [
+        "output"
+      ],
+      "min_inputs": 1,
+      "max_inputs": 2,
+      "attributes": [
+        {
+          "name": "fill_value",
+          "type": "Any",
+          "required": false,
+          "default": 0
+        },
+        {
+          "name": "dtype",
+          "type": "DType",
+          "required": false,
+          "default": null
+        }
+      ],
+      "aliases": [
+        "Full_like",
+        "full_like"
       ]
     },
     {

@@ -171,6 +171,104 @@
           "default": -1
         }
       ]
+    },
+    {
+      "name": "AdamUpdate",
+      "domain": "optax",
+      "version": 1,
+      "inputs": [
+        "params",
+        "grads",
+        "mu",
+        "nu"
+      ],
+      "outputs": [
+        "updates",
+        "mu_next",
+        "nu_next"
+      ],
+      "min_inputs": 2,
+      "max_inputs": 5,
+      "attributes": [
+        {
+          "name": "learning_rate",
+          "type": "float",
+          "required": false,
+          "default": 0.001
+        },
+        {
+          "name": "b1",
+          "type": "float",
+          "required": false,
+          "default": 0.9
+        },
+        {
+          "name": "b2",
+          "type": "float",
+          "required": false,
+          "default": 0.999
+        },
+        {
+          "name": "eps",
+          "type": "float",
+          "required": false,
+          "default": 1e-08
+        },
+        {
+          "name": "eps_root",
+          "type": "float",
+          "required": false,
+          "default": 0.0
+        },
+        {
+          "name": "nesterov",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "aliases": [
+        "adam_update"
+      ]
+    },
+    {
+      "name": "SgdUpdate",
+      "domain": "optax",
+      "version": 1,
+      "inputs": [
+        "params",
+        "grads",
+        "trace"
+      ],
+      "outputs": [
+        "updates",
+        "trace_next"
+      ],
+      "min_inputs": 2,
+      "max_inputs": 3,
+      "attributes": [
+        {
+          "name": "learning_rate",
+          "type": "float",
+          "required": false,
+          "default": 0.01
+        },
+        {
+          "name": "momentum",
+          "type": "float",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "nesterov",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "aliases": [
+        "sgd_update"
+      ]
     }
   ]
 }
