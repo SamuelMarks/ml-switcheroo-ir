@@ -114,10 +114,15 @@ from ml_switcheroo_ir.protocols import (
 )
 from ml_switcheroo_ir.schema import (
     ALL_DIALECT_CATALOG_WITNESSES,
+    ALLOWED_STRUCTURAL_BOUNDARY_ATTRS,
+    COMMON_FRONTEND_TO_ONNX_OP_ALIASES,
+    STRUCTURAL_BOUNDARY_DOMAINS,
     CanonicalOpFamily,
     DialectCatalogWitness,
     OpSchemaConfig,
     canonical_family_domain,
+    canonicalize_common_op_alias,
+    is_structural_boundary_op,
     resolve_canonical_op_domain,
 )
 from ml_switcheroo_ir.schema.catalogs import get_catalog_path
@@ -268,18 +273,20 @@ from ml_switcheroo_ir.validator import (
     estimate_graph_communication_volume,
 )
 
-__version__ = "0.0.10"
+__version__ = "0.0.11"
 
 __all__ = [
     "ACYCLIC_CANONICAL_OPTIMIZE_PIPELINE",
     "ACYCLIC_CSE_PASS",
     "ACYCLIC_DCE_PASS",
     "ACYCLIC_SHAPE_CONSTANT_PROP_PASS",
+    "ALLOWED_STRUCTURAL_BOUNDARY_ATTRS",
     "ALL_DIALECT_CATALOG_WITNESSES",
     "ARRAY_API_REGISTRY",
     "ATEN_REGISTRY",
     "CANONICAL_OPTIMIZE_PIPELINE",
     "CHEX_REGISTRY",
+    "COMMON_FRONTEND_TO_ONNX_OP_ALIASES",
     "CSE_PASS",
     "DCE_PASS",
     "DEFAULT_SHAPE_RULE_REGISTRY",
@@ -299,6 +306,7 @@ __all__ = [
     "ORBAX_REGISTRY",
     "SHAPE_CONSTANT_PROP_PASS",
     "SHAPE_RULE_REGISTRY_MONOID",
+    "STRUCTURAL_BOUNDARY_DOMAINS",
     "AcyclicAndSchemaPhase",
     "AcyclicGraphPass",
     "AcyclicSchemaShardingPhase",
@@ -438,6 +446,7 @@ __all__ = [
     "broadcast_dimension",
     "broadcast_shapes",
     "canonical_family_domain",
+    "canonicalize_common_op_alias",
     "collect_unit_validations_ne",
     "compose_acyclic_passes",
     "compose_passes",
@@ -467,6 +476,7 @@ __all__ = [
     "invalid_one",
     "is_dynamic_dimension",
     "is_non_bool_int",
+    "is_structural_boundary_op",
     "is_symbolic_dimension",
     "lift_acyclic_pass",
     "matmul_shape",

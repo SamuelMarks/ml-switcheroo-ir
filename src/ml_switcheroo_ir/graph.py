@@ -3191,16 +3191,33 @@ def _thaw_node(fnode: FrozenLogicalNode) -> LogicalNode:
     )
 
 
-def freeze_graph(graph: LogicalGraph) -> FrozenLogicalGraph:
-    """Convert a mutable ``LogicalGraph`` into a deeply immutable ``FrozenLogicalGraph``.
+def freeze_graph(
+    graph: LogicalGraph,
+    ordered_node_ids: Sequence[str] | None = None,
+) -> FrozenLogicalGraph:
+    """Snapshot a mutable ``LogicalGraph`` into an immutable ``FrozenLogicalGraph``.
 
     Args:
-        graph (LogicalGraph): Source mutable computation graph.
+        graph (LogicalGraph): Source mutable graph to freeze.
+        ordered_node_ids (Sequence[str] | None): Optional deterministic node ID ordering
+            (e.g., topological order) used to order ``FrozenLogicalGraph.nodes``.
 
     Returns:
         FrozenLogicalGraph: Deeply immutable snapshot with O(1) ``_node_index``.
     """
-    frozen_nodes = tuple((NodeId(nid), _freeze_node(node)) for nid, node in graph.nodes.items())
+    if ordered_node_ids is not None:
+        seen_ids: set[str] = set()
+        ordered_pairs: list[tuple[NodeId, FrozenLogicalNode]] = []
+        for raw_nid in ordered_node_ids:
+            if raw_nid in graph.nodes and raw_nid not in seen_ids:
+                seen_ids.add(raw_nid)
+                ordered_pairs.append((NodeId(raw_nid), _freeze_node(graph.nodes[raw_nid])))
+        for nid, node in graph.nodes.items():
+            if nid not in seen_ids:
+                ordered_pairs.append((NodeId(nid), _freeze_node(node)))
+        frozen_nodes = tuple(ordered_pairs)
+    else:
+        frozen_nodes = tuple((NodeId(nid), _freeze_node(node)) for nid, node in graph.nodes.items())
     index_map = MappingProxyType({str(nid): fnode for nid, fnode in frozen_nodes})
 
     frozen_edges = tuple(
@@ -3407,6 +3424,10 @@ class ProvenGraph(typing.Generic[_ProofPhaseT_co]):
     ) -> ProvenGraph[_ProofPhaseT_co]:
         """Freeze ``graph`` and mint a ``ProvenGraph[_ProofPhaseT_co]`` witness.
 
+        When ``ordered_nodes`` is supplied, ``frozen_graph.nodes`` is stored in that
+        deterministic (e.g., topological) order so ``thaw()`` preserves topological order
+        even across JSON round-trips.
+
         Args:
             graph (LogicalGraph): Verified computation graph to freeze.
             ordered_nodes (Sequence[LogicalNode] | None): Optional explicit node ordering.
@@ -3414,13 +3435,25 @@ class ProvenGraph(typing.Generic[_ProofPhaseT_co]):
         Returns:
             ProvenGraph[_ProofPhaseT_co]: Deeply immutable proof-carrying graph witness.
         """
-        frozen = freeze_graph(graph)
+        explicit_ids = [n.id for n in ordered_nodes] if ordered_nodes is not None else None
+        frozen = freeze_graph(graph, ordered_node_ids=explicit_ids)
         ids = (
             tuple(NodeId(n.id) for n in ordered_nodes)
             if ordered_nodes is not None
             else tuple(k for k, _ in frozen.nodes)
         )
         return cls(frozen_graph=frozen, ordered_node_ids=ids)
+
+    def to_json(self, indent: int = 2) -> str:
+        """Serialize this ``ProvenGraph`` witness to a deterministic JSON string.
+
+        Args:
+            indent (int): Indentation spaces for JSON formatting.
+
+        Returns:
+            str: Deterministic JSON representation of the proven graph.
+        """
+        return self.thaw().to_json(indent=indent)
 
     def thaw(self) -> LogicalGraph:
         """Return a fresh, defensive mutable ``LogicalGraph`` copy of ``self.frozen_graph``.

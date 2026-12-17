@@ -16,6 +16,10 @@ import typing_extensions
 
 import ml_switcheroo_ir.snapshots as _snapshots
 from ml_switcheroo_ir.graph import LogicalGraph, LogicalNode
+from ml_switcheroo_ir.schema.canonical import (
+    ALLOWED_STRUCTURAL_BOUNDARY_ATTRS,
+    is_structural_boundary_op,
+)
 from ml_switcheroo_ir.schema.custom_ops import (
     COLLECTIVE_OPS_REGISTRY,
     CUSTOM_OPS_REGISTRY,
@@ -733,6 +737,41 @@ class GroundingValidator(Validator):
         cls._extract_names_from_entry_list(match.get("accepted_kwargs") or match.get("kwargs"), known_params)
         return known_params
 
+    def _validate_known_attributes(
+        self,
+        node: LogicalNode,
+        known_params: set[str],
+    ) -> list[ValidationError]:
+        """Validate ``node.attributes`` keys against ``known_params`` with Levenshtein hints.
+
+        Args:
+            node (LogicalNode): Target node whose attributes are audited.
+            known_params (set[str]): Allowed attribute/parameter names for ``node``.
+
+        Returns:
+            list[ValidationError]: Diagnostic errors for any ungrounded attributes.
+        """
+        errors: list[ValidationError] = []
+        for attr_key in node.attributes:
+            if attr_key not in known_params:
+                attr_suggestion = self._find_best_attr_match(attr_key, known_params)
+                msg = (
+                    f"Ungrounded attribute '{attr_key}' on '{node.op_type}'. "
+                    f"Allowed attributes/params: {sorted(known_params)}."
+                )
+                if attr_suggestion:
+                    msg += f" Did you mean '{attr_suggestion}'?"
+                errors.append(
+                    ValidationError(
+                        node_id=node.id,
+                        attribute=attr_key,
+                        message=msg,
+                        level=ValidationLevel.ERROR,
+                        suggested_fix=attr_suggestion,
+                    )
+                )
+        return errors
+
     def validate_grounding(self, node: LogicalNode) -> list[ValidationError]:
         """Check if node corresponds to a grounded symbol in the snapshot.
 
@@ -742,6 +781,9 @@ class GroundingValidator(Validator):
         Returns:
             list[ValidationError]: Diagnostic errors if symbol is ungrounded.
         """
+        if is_structural_boundary_op(node.op_type, node.domain):
+            return self._validate_known_attributes(node, set(ALLOWED_STRUCTURAL_BOUNDARY_ATTRS))
+
         match = self._resolve_grounded_symbol_record(node)
         if match is None:
             suggestion = self._find_best_symbol_match(node.op_type, node.domain)
@@ -760,28 +802,10 @@ class GroundingValidator(Validator):
                 )
             ]
 
-        errors: list[ValidationError] = []
         known_params = self._extract_grounded_known_params(match)
-        if known_params:
-            for attr_key in node.attributes:
-                if attr_key not in known_params:
-                    attr_suggestion = self._find_best_attr_match(attr_key, known_params)
-                    msg = (
-                        f"Ungrounded attribute '{attr_key}' on '{node.op_type}'. "
-                        f"Allowed attributes/params: {sorted(known_params)}."
-                    )
-                    if attr_suggestion:
-                        msg += f" Did you mean '{attr_suggestion}'?"
-                    errors.append(
-                        ValidationError(
-                            node_id=node.id,
-                            attribute=attr_key,
-                            message=msg,
-                            level=ValidationLevel.ERROR,
-                            suggested_fix=attr_suggestion,
-                        )
-                    )
-        return errors
+        if not known_params:
+            return []
+        return self._validate_known_attributes(node, known_params)
 
     def audit_graph(self, graph: LogicalGraph) -> GroundingReport:
         """Audit an entire graph for anti-hallucination grounding against snapshots.

@@ -11,6 +11,7 @@ import pydantic
 import typing_extensions
 
 from ml_switcheroo_ir.schema.base import REGISTRY_LOCK, LazyMetadataMap
+from ml_switcheroo_ir.schema.canonical import COMMON_FRONTEND_TO_ONNX_OP_ALIASES
 from ml_switcheroo_ir.schema.mlir_registry import build_core_mlir_dialects
 from ml_switcheroo_ir.typeclasses.algebra import (
     INT_ORD,
@@ -116,6 +117,8 @@ KNOWN_SYNONYMS: dict[tuple[str, str], str] = {
     ("orbax", "checkpointer"): "orbax.checkpoint.PyTreeCheckpointer",
     ("chex", "assert_allclose"): "chex.assert_trees_all_close",
     ("grain", "DataLoader"): "grain.DataLoader",
+    **{("ai.onnx", alias): target for alias, target in COMMON_FRONTEND_TO_ONNX_OP_ALIASES.items()},
+    **{("onnx", alias): target for alias, target in COMMON_FRONTEND_TO_ONNX_OP_ALIASES.items()},
 }
 
 

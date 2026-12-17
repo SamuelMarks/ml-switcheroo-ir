@@ -21,7 +21,10 @@ from ml_switcheroo_ir.graph import (
     topological_sort,
 )
 from ml_switcheroo_ir.identifiers import is_non_bool_int
-from ml_switcheroo_ir.schema import ALL_DIALECT_CATALOG_WITNESSES
+from ml_switcheroo_ir.schema import (
+    ALL_DIALECT_CATALOG_WITNESSES,
+    ALLOWED_STRUCTURAL_BOUNDARY_ATTRS,
+)
 from ml_switcheroo_ir.schema.base import AttributeType, DialectCatalogWitness, normalize_attribute_type
 from ml_switcheroo_ir.schema.custom_ops import (
     COLLECTIVE_OPS_REGISTRY,
@@ -696,6 +699,19 @@ class Validator:
             list[ValidationError]: A list of errors found.
         """
         errors: list[ValidationError] = []
+        if node.op_type in ("Input", "Output"):
+            for key in node.attributes:
+                if key not in ALLOWED_STRUCTURAL_BOUNDARY_ATTRS:
+                    errors.append(
+                        ValidationError(
+                            node_id=node.id,
+                            attribute=key,
+                            message=f"Attribute '{key}' is not recognized for structural '{node.op_type}'.",
+                            level=ValidationLevel.ERROR,
+                        )
+                    )
+            return errors
+
         schema = self._get_schema(node)
         if schema is None:
             return errors

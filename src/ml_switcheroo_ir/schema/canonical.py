@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import typing
+from collections.abc import Mapping
 from enum import Enum
+from types import MappingProxyType
 
 import typing_extensions
 
@@ -29,8 +31,13 @@ from ml_switcheroo_ir.schema.onnx_registry import ONNX_REGISTRY
 from ml_switcheroo_ir.typeclasses.outcome import Err, Ok, Result
 
 __all__ = [
+    "ALLOWED_STRUCTURAL_BOUNDARY_ATTRS",
+    "COMMON_FRONTEND_TO_ONNX_OP_ALIASES",
     "CanonicalOpFamily",
+    "STRUCTURAL_BOUNDARY_DOMAINS",
     "canonical_family_domain",
+    "canonicalize_common_op_alias",
+    "is_structural_boundary_op",
     "resolve_canonical_op_domain",
 ]
 
@@ -63,6 +70,68 @@ class CanonicalOpFamily(str, Enum):
 
 _STRUCTURAL_OPS: frozenset[str] = frozenset({"Input", "Output"})
 _AUTODIFF_SENTINEL_OPS: frozenset[str] = frozenset({"ZeroTangent", "NoTangent"})
+
+STRUCTURAL_BOUNDARY_DOMAINS: frozenset[str] = frozenset({"", "onnx", "ai.onnx", "abstract"})
+ALLOWED_STRUCTURAL_BOUNDARY_ATTRS: frozenset[str] = frozenset(
+    {
+        "shape",
+        "dtype",
+        "name",
+        "index",
+        "pipeline_stage",
+        "stage_id",
+        "pipeline_boundary",
+        "activation_checkpoint",
+        "recompute",
+        "checkpoint",
+    }
+)
+
+COMMON_FRONTEND_TO_ONNX_OP_ALIASES: Mapping[str, str] = MappingProxyType(
+    {
+        "Permute": "Transpose",
+        "Multiply": "Mul",
+        "Subtract": "Sub",
+        "Divide": "Div",
+        "TrueDivide": "Div",
+        "Negative": "Neg",
+        "Concatenate": "Concat",
+        "Power": "Pow",
+        "LessEqual": "LessOrEqual",
+        "GreaterEqual": "GreaterOrEqual",
+        "Maximum": "Max",
+        "Minimum": "Min",
+        "ExpandDims": "Unsqueeze",
+    }
+)
+
+
+def is_structural_boundary_op(op_type: str, domain: str = "ai.onnx") -> bool:
+    """Return True iff ``(domain, op_type)`` denotes a canonical structural graph boundary pseudo-node.
+
+    Args:
+        op_type (str): Operator mnemonic on the candidate ``LogicalNode``.
+        domain (str): Dialect domain namespace on the candidate ``LogicalNode``.
+
+    Returns:
+        bool: True when ``op_type`` is ``'Input'`` or ``'Output'`` within a structural boundary domain.
+    """
+    return op_type in _STRUCTURAL_OPS and domain in STRUCTURAL_BOUNDARY_DOMAINS
+
+
+def canonicalize_common_op_alias(op_type: str) -> str:
+    """Map common frontend and autodiff operator aliases to their canonical ONNX mnemonics.
+
+    Operators not present in ``COMMON_FRONTEND_TO_ONNX_OP_ALIASES`` are returned unchanged.
+
+    Args:
+        op_type (str): Candidate operator mnemonic (e.g. ``'Permute'``, ``'Multiply'``).
+
+    Returns:
+        str: Canonical ONNX operator mnemonic (e.g. ``'Transpose'``, ``'Mul'``) or ``op_type``.
+    """
+    return COMMON_FRONTEND_TO_ONNX_OP_ALIASES.get(op_type, op_type)
+
 
 _DOMAIN_ALIAS_TO_FAMILY: dict[str, CanonicalOpFamily] = {
     "ai.onnx": CanonicalOpFamily.ONNX,

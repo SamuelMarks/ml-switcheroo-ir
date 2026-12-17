@@ -12,6 +12,7 @@ from ml_switcheroo_ir.graph import (
     LogicalNode,
 )
 from ml_switcheroo_ir.schema.base import OpSchema, normalize_attribute_type
+from ml_switcheroo_ir.schema.canonical import ALLOWED_STRUCTURAL_BOUNDARY_ATTRS
 from ml_switcheroo_ir.types import (
     AttributeValue,
     AttrNone,
@@ -345,7 +346,18 @@ def _validate_frozen_kind_and_attrs(
     domain = str(fnode.domain)
     errors: list[ValidationError] = []
 
-    if op_type not in ("Input", "Output"):
+    if op_type in ("Input", "Output"):
+        for attr_key, _ in fnode.attributes:
+            if attr_key not in ALLOWED_STRUCTURAL_BOUNDARY_ATTRS:
+                errors.append(
+                    ValidationError(
+                        node_id=node_id,
+                        attribute=attr_key,
+                        message=f"Attribute '{attr_key}' is not recognized for structural '{op_type}'.",
+                        level=ValidationLevel.ERROR,
+                    )
+                )
+    else:
         if not domain_recognized:
             errors.append(
                 ValidationError(

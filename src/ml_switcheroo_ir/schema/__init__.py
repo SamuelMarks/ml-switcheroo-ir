@@ -17,8 +17,13 @@ from ml_switcheroo_ir.schema.base import (
     override_registry,
 )
 from ml_switcheroo_ir.schema.canonical import (
+    ALLOWED_STRUCTURAL_BOUNDARY_ATTRS,
+    COMMON_FRONTEND_TO_ONNX_OP_ALIASES,
+    STRUCTURAL_BOUNDARY_DOMAINS,
     CanonicalOpFamily,
     canonical_family_domain,
+    canonicalize_common_op_alias,
+    is_structural_boundary_op,
     resolve_canonical_op_domain,
 )
 from ml_switcheroo_ir.schema.catalogs import get_catalog_path
@@ -153,12 +158,14 @@ ALL_DIALECT_CATALOG_WITNESSES: tuple[DialectCatalogWitness[OpSchema], ...] = (
 )
 
 __all__ = [
+    "ALLOWED_STRUCTURAL_BOUNDARY_ATTRS",
     "ALL_DIALECT_CATALOG_WITNESSES",
     "ARRAY_API_REGISTRY",
     "ATEN_REGISTRY",
     "AttributeType",
     "CHEX_REGISTRY",
     "COLLECTIVE_OPS_REGISTRY",
+    "COMMON_FRONTEND_TO_ONNX_OP_ALIASES",
     "CORE_MLIR_DIALECT_NAMES",
     "CUSTOM_OPS_REGISTRY",
     "CanonicalOpFamily",
@@ -184,6 +191,7 @@ __all__ = [
     "SASS_REGISTRY",
     "STABLEHLO_REGISTRY",
     "STATE_OPS_REGISTRY",
+    "STRUCTURAL_BOUNDARY_DOMAINS",
     "SchemaRegistry",
     "StandardMap",
     "WASM_REGISTRY",
@@ -213,9 +221,11 @@ __all__ = [
     "SnapshotEnvelope",
     "build_core_mlir_dialects",
     "canonical_family_domain",
+    "canonicalize_common_op_alias",
     "describe_attribute_type",
     "get_abstract_op",
     "get_catalog_path",
+    "is_structural_boundary_op",
     "normalize_attribute_type",
     "override_registry",
     "resolve_canonical_op_domain",
