@@ -52,19 +52,77 @@ def test_wave02_ir_exported_symbols_parity() -> None:
     assert ir_version == "0.0.12"
 
 
-def test_wave02_snapshot_catalog_loader_and_hydration() -> None:
-    """Verify `schema._loader` and `snapshots` catalog lookup and `GhostInspector` hydration bridges."""
+def test_wave02_snapshot_catalog_loader_and_hydration(tmp_path: Path) -> None:
+    """Verify `schema._loader` and `snapshots` catalog lookup and `GhostInspector` hydration bridges.
+
+    Args:
+        tmp_path (Path): Pytest temporary directory fixture.
+    """
+    from unittest import mock
+
+    from ml_switcheroo_types.op_schema import OpSchema
+    from ml_switcheroo_types.typeclasses.outcome import Err, Ok
+
     wgsl_path = schema_loader.resolve_snapshot_catalog_path("wgsl")
     assert wgsl_path is not None and wgsl_path.is_file()
+    assert schema_loader.resolve_snapshot_catalog_path("") is None
+    assert schema_loader.resolve_snapshot_catalog_path("../traversal") is None
     assert schema_loader.resolve_snapshot_catalog_path("nonexistent_dialect_xyz") is None
 
     raw_wgsl = schema_loader.load_snapshot_raw_op_catalog("wgsl_ops.json")
     assert raw_wgsl is not None and len(raw_wgsl) > 0
+    raw_onnx = schema_loader.load_snapshot_raw_op_catalog("onnx_ops.json")
+    assert raw_onnx is not None and "Add" in raw_onnx
     assert schema_loader.load_snapshot_raw_op_catalog("nonexistent_dialect_xyz") is None
 
     wgsl_schemas = schema_loader.load_snapshot_op_schema_catalog("wgsl")
-    assert len(wgsl_schemas) > 0
+    assert len(wgsl_schemas) == 11
     assert schema_loader.load_snapshot_op_schema_catalog("nonexistent_dialect_xyz") == {}
+
+    # Explicitly exercise both Ok delegation and Err wheel-fallback branches across environments
+    dummy_file = tmp_path / "dummy_catalog.txt"
+    dummy_file.write_text('{"ops": []}', encoding="utf-8")
+    dummy_schema = OpSchema(name="DummyOp", domain="wgsl")
+    miss_err: Err[str] = Err("catalog_not_found")
+    with (
+        mock.patch("ml_switcheroo_ir.schema._loader._snapshots_get_op_catalog_path", return_value=Ok(dummy_file)),
+        mock.patch(
+            "ml_switcheroo_ir.schema._loader._snapshots_load_raw_op_catalog_json",
+            return_value=Ok({"ops": []}),
+        ),
+        mock.patch(
+            "ml_switcheroo_ir.schema._loader._snapshots_load_op_schema_catalog",
+            return_value=Ok({"DummyOp": dummy_schema}),
+        ),
+    ):
+        assert schema_loader.resolve_snapshot_catalog_path("wgsl") == dummy_file
+        assert schema_loader.load_snapshot_raw_op_catalog("wgsl") == {"ops": []}
+        assert schema_loader.load_snapshot_op_schema_catalog("wgsl") == {"DummyOp": dummy_schema}
+
+    list_file = tmp_path / "list_payload.txt"
+    list_file.write_text("[1, 2, 3]", encoding="utf-8")
+    onnx_env_file = tmp_path / "onnx_env_payload.txt"
+    onnx_env_file.write_text(
+        '{"categories": {"ops": [{"name": "Add", "operands": [{"name": "A"}], "returns": [{"name": "C"}]}]}}',
+        encoding="utf-8",
+    )
+    with (
+        mock.patch("ml_switcheroo_ir.schema._loader._snapshots_get_op_catalog_path", return_value=miss_err),
+        mock.patch("ml_switcheroo_ir.schema._loader._snapshots_load_raw_op_catalog_json", return_value=miss_err),
+        mock.patch("ml_switcheroo_ir.schema._loader._snapshots_load_op_schema_catalog", return_value=miss_err),
+    ):
+        fb_wgsl = schema_loader.resolve_snapshot_catalog_path("wgsl")
+        assert fb_wgsl is not None and fb_wgsl.is_file()
+        fb_raw_wgsl = schema_loader.load_snapshot_raw_op_catalog("wgsl_ops.json")
+        assert fb_raw_wgsl is not None and len(fb_raw_wgsl) > 0
+        fb_raw_onnx = schema_loader.load_snapshot_raw_op_catalog("onnx_ops.json")
+        assert fb_raw_onnx is not None and "Add" in fb_raw_onnx
+        assert "atomicExchange" in schema_loader.load_snapshot_op_schema_catalog("wgsl")
+        with mock.patch("ml_switcheroo_ir.schema._loader.resolve_snapshot_catalog_path", return_value=onnx_env_file):
+            env_onnx = schema_loader.load_snapshot_raw_op_catalog("onnx_ops.json")
+            assert env_onnx is not None and "Add" in env_onnx
+        with mock.patch("ml_switcheroo_ir.schema._loader.resolve_snapshot_catalog_path", return_value=list_file):
+            assert schema_loader.load_snapshot_raw_op_catalog("wgsl") is None
 
     assert lookup_dialect_catalog_path("onnx_ops.json") is not None
     assert lookup_dialect_catalog_path("nonexistent_dialect_xyz") is None

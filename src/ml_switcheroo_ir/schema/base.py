@@ -230,8 +230,24 @@ def _convert_onnx_snapshot_to_catalog_dict(data: Mapping[str, JsonValue]) -> dic
     return catalog
 
 
+def _onnx_snapshot_version_key(path: Path) -> tuple[tuple[int, ...], str]:
+    """Build a semantic-version sort key for bundled ``onnx_v*.json`` snapshot files.
+
+    Args:
+        path (Path): Snapshot file path.
+
+    Returns:
+        tuple[tuple[int, ...], str]: Numeric version tuple paired with filename tie-breaker.
+    """
+    return (tuple(int(tok) for tok in re.findall(r"\d+", path.stem)), path.name)
+
+
 def load_bundled_catalog_json(filename: str) -> dict[str, JsonValue] | None:
     """Load a snapshot-backed JSON catalog from ``ml_ecosystem_snapshots`` ``catalogs/`` or ``snapshots/``.
+
+    When ``onnx_ops.json`` is requested and only versioned ``snapshots/onnx_v*.json``
+    manifests are bundled in ``ml_ecosystem_snapshots``, projects the latest ONNX
+    snapshot envelope into the canonical catalog dictionary format.
 
     Args:
         filename (str): Catalog JSON filename (e.g. ``'onnx_ops.json'``).
@@ -248,6 +264,17 @@ def load_bundled_catalog_json(filename: str) -> dict[str, JsonValue] | None:
                     with open(direct_path, encoding="utf-8") as f:
                         loaded = json.load(f)
                     return loaded if isinstance(loaded, dict) else None
+            if filename == "onnx_ops.json":
+                onnx_snaps = sorted(
+                    (p for p in (pkg_dir / "snapshots").glob("onnx_v*.json") if p.is_file()),
+                    key=_onnx_snapshot_version_key,
+                )
+                if onnx_snaps:
+                    with open(onnx_snaps[-1], encoding="utf-8") as f:
+                        snap_loaded = json.load(f)
+                    return (
+                        _convert_onnx_snapshot_to_catalog_dict(snap_loaded) if isinstance(snap_loaded, dict) else None
+                    )
             return None
     except (ModuleNotFoundError, FileNotFoundError, OSError, ValueError):
         return None

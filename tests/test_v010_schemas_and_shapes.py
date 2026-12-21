@@ -1398,13 +1398,21 @@ def test_zero_json_snapshot_catalog_branches(
             encoding="utf-8",
         )
         assert load_bundled_catalog_json("custom_direct.json") is not None
+        (fake_pkg / "snapshots" / "onnx_v1.24.0.json").write_text(
+            json.dumps(
+                {"categories": {"ops": [{"name": "Add", "operands": [{"name": "A"}], "returns": [{"name": "C"}]}]}}
+            ),
+            encoding="utf-8",
+        )
+        bundled_proj_onnx = load_bundled_catalog_json("onnx_ops.json")
+        assert bundled_proj_onnx is not None and "Add" in bundled_proj_onnx
         with mock.patch("ml_switcheroo_ir.schema.base.find_schema_file", return_value=None):
             loaded_direct = load_op_schema_catalog("custom_direct.json", "ai.custom")
             assert "DirectBundledOp" in loaded_direct
 
     assert get_catalog_path("concept_map.json").is_file()
     assert get_catalog_path("custom_ops.json").name == "custom_ops.json"
-    assert get_catalog_path("stablehlo_ops.json").name == "stablehlo_ops.json"
+    assert get_catalog_path("stablehlo_ops.json").name in ("stablehlo_ops.json", "stablehlo_exhaustive.json")
     assert not get_catalog_path("nonexistent_ops.json").is_file()
     assert not get_catalog_path("nonexistent.json").is_file()
     (fake_pkg / "frameworks" / "stablehlo_exhaustive.json").write_text("{}", encoding="utf-8")

@@ -6,11 +6,12 @@ from pathlib import Path
 
 from ml_switcheroo_ir.schema.base import (
     REGISTRY_LOCK,
+    AttributeType,
+    OpAttribute,
     OpSchema,
     SchemaRegistry,
     load_op_schema_catalog,
 )
-from ml_switcheroo_ir.schema.ghost import WGSL_PRIMITIVE_SIGNATURES
 from ml_switcheroo_ir.snapshots import find_schema_file
 
 _CANONICAL_PTX_OPS: list[OpSchema] = [
@@ -75,12 +76,77 @@ _CANONICAL_WEBGL_OPS: list[OpSchema] = [
 
 _CANONICAL_WGSL_OPS: list[OpSchema] = [
     OpSchema(
-        name=op_name,
+        name="atomicAdd",
         domain="wgsl",
-        inputs=list(sig.inputs),
-        outputs=list(sig.outputs),
-    )
-    for op_name, sig in WGSL_PRIMITIVE_SIGNATURES.items()
+        inputs=["atomic_ptr", "value"],
+        outputs=["old_value"],
+    ),
+    OpSchema(
+        name="atomicExchange",
+        domain="wgsl",
+        inputs=["atomic_ptr", "value"],
+        outputs=["old_value"],
+    ),
+    OpSchema(
+        name="atomicSub",
+        domain="wgsl",
+        inputs=["atomic_ptr", "value"],
+        outputs=["old_value"],
+    ),
+    OpSchema(
+        name="dot",
+        domain="wgsl",
+        inputs=["a", "b"],
+        outputs=["result"],
+    ),
+    OpSchema(
+        name="fma",
+        domain="wgsl",
+        inputs=["a", "b", "c"],
+        outputs=["result"],
+    ),
+    OpSchema(
+        name="storageBarrier",
+        domain="wgsl",
+        inputs=[],
+        outputs=[],
+    ),
+    OpSchema(
+        name="storageLoad",
+        domain="wgsl",
+        inputs=["buffer", "index"],
+        outputs=["value"],
+        attributes=[
+            OpAttribute(name="address_space", type=AttributeType.STR, required=False, default="storage, read"),
+        ],
+    ),
+    OpSchema(
+        name="storageStore",
+        domain="wgsl",
+        inputs=["buffer", "index", "value"],
+        outputs=[],
+        attributes=[
+            OpAttribute(name="address_space", type=AttributeType.STR, required=False, default="storage, read_write"),
+        ],
+    ),
+    OpSchema(
+        name="textureLoad",
+        domain="wgsl",
+        inputs=["t", "coords", "level"],
+        outputs=["value"],
+    ),
+    OpSchema(
+        name="textureSample",
+        domain="wgsl",
+        inputs=["texture", "sampler", "coords"],
+        outputs=["result"],
+    ),
+    OpSchema(
+        name="workgroupBarrier",
+        domain="wgsl",
+        inputs=[],
+        outputs=[],
+    ),
 ]
 
 

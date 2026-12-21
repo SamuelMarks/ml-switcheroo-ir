@@ -459,8 +459,28 @@ def test_onnx_proto_default_parser_branches() -> None:
 
 
 def test_onnx_loader_framework_dict_attrs_and_exceptions() -> None:
-    """Verify load_onnx_schemas handles dict attributes from upstream and error paths."""
+    """Verify load_onnx_schemas handles dict attributes, Pydantic models, and error paths."""
+    import pydantic
+
+    class _MockSsaOpModel(pydantic.BaseModel):
+        """Pydantic model exercising BaseModel branch of _parse_onnx_fallback_ops.
+
+        Attributes:
+            name (str): Operator name.
+            domain (str): Operator domain.
+            since_version (int): Opset version.
+            inputs (list[str]): Input names.
+            outputs (list[str]): Output names.
+        """
+
+        name: str
+        domain: str
+        since_version: int = 13
+        inputs: list[str] = ["X"]
+        outputs: list[str] = ["Y"]
+
     mock_ops = [
+        _MockSsaOpModel(name="OpFromPydanticModel", domain="ai.onnx"),
         {"name": ""},
         {
             "name": "OpWithDictAttrs",

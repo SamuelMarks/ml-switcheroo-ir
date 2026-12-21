@@ -10,8 +10,8 @@ from unittest.mock import MagicMock, patch
 from ml_switcheroo_ir import LogicalGraph, LogicalNode
 from ml_switcheroo_ir.schema.ghost import ExtendedGhostRef
 from ml_switcheroo_ir.schema.onnx_registry import OpSchema
+from ml_switcheroo_ir.snapshots import get_effective_snapshot_dir
 from ml_switcheroo_ir.validator import (
-    DEFAULT_SNAPSHOT_DIR,
     GroundingValidator,
     Validator,
 )
@@ -727,7 +727,7 @@ def test_grounding_validator_snapshots_dir_and_multi_target(tmp_path: Path) -> N
     Args:
         tmp_path (Path): Temporary directory fixture.
     """
-    fixtures_dir = Path(DEFAULT_SNAPSHOT_DIR)
+    fixtures_dir = Path(get_effective_snapshot_dir())
     gv_dir = GroundingValidator(snapshots_dir=str(fixtures_dir))
     assert len(gv_dir.grounded_symbols) > 0
 

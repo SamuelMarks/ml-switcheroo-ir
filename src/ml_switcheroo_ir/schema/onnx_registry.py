@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import re
+import typing
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pydantic
+import typing_extensions
 
 from ml_switcheroo_ir.schema.base import (
     REGISTRY_LOCK,
@@ -84,20 +86,26 @@ def _parse_onnx_proto_default(raw: AttributeValue) -> AttributeValue:
     return m_s.group(1) if m_s else raw
 
 
+FallbackOnnxOpEntry: typing_extensions.TypeAlias = typing.Union[
+    pydantic.BaseModel,
+    Mapping[str, typing.Union[JsonValue, Sequence[typing.Union[pydantic.BaseModel, dict[str, JsonValue]]]]],
+]
+
+
 def _parse_onnx_fallback_ops(
-    raw_ops: Sequence[Mapping[str, JsonValue | Sequence[pydantic.BaseModel | dict[str, JsonValue]]]],
+    raw_ops: Sequence[FallbackOnnxOpEntry],
 ) -> dict[str, OpSchema]:
     """Convert raw upstream ONNX snapshot operator entries into OpSchema instances.
 
     Args:
-        raw_ops (Sequence[Mapping[str, JsonValue | Sequence[pydantic.BaseModel | dict[str, JsonValue]]]]):
-            Raw operator records from ``_load_onnx_ops()``.
+        raw_ops (Sequence[FallbackOnnxOpEntry]): Raw operator records or Pydantic models from ``_load_onnx_ops()``.
 
     Returns:
         dict[str, OpSchema]: Mapping of operator names to OpSchema definitions.
     """
     loaded: dict[str, OpSchema] = {}
-    for op_data in raw_ops:
+    for raw_entry in raw_ops:
+        op_data = raw_entry.model_dump() if isinstance(raw_entry, pydantic.BaseModel) else raw_entry
         name = str(op_data.get("name", ""))
         if not name:
             continue
