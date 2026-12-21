@@ -5,15 +5,34 @@ from __future__ import annotations
 import ast
 import json
 import os
-import typing
 from collections.abc import Sequence
 
 import pydantic
+from ml_switcheroo_types.diagnostics import (
+    FILE_COMPLIANCE_MONOID,
+    ComplianceMismatchEntry,
+    ComplianceScoreReport,
+    FileComplianceResult,
+    NamespaceAlignmentRule,
+    SnippetComplianceReport,
+    score_fw_adapters,
+    score_ir_classes,
+)
+from ml_switcheroo_types.diagnostics import (
+    _combine_file_compliance as _combine_file_compliance,
+)
+from ml_switcheroo_types.diagnostics import (
+    _extract_base_class_name as _extract_base_class_name,
+)
+from ml_switcheroo_types.diagnostics import (
+    _max_score_pair as _max_score_pair,
+)
 
 from ml_switcheroo_ir.schema.ghost import ExtendedGhostRef, GhostParam
 from ml_switcheroo_ir.schema.onnx_registry import ONNX_REGISTRY
-from ml_switcheroo_ir.typeclasses.algebra import BOOL_ANY_MONOID, Monoid, Semigroup
 from ml_switcheroo_ir.types import JsonValue
+
+FileComplianceStats = FileComplianceResult
 
 _NL = chr(10)
 
@@ -39,73 +58,6 @@ def _fallback_tabulate(
     for row in tabular_data:
         res += " | ".join(str(c) for c in row) + _NL
     return res
-
-
-class FileComplianceResult(pydantic.BaseModel):
-    """Pydantic model representing the static AST compliance analysis of a single Python file.
-
-    Attributes:
-        is_ir (bool): Whether the file defines an IR Backend or Frontend.
-        is_fw (bool): Whether the file defines a FrameworkAdapter or Importer.
-        implemented_ops (set[str]): Set of implemented dialect operator names.
-        ir_score (tuple[int, int]): Tuple of ``(met_requirements, total_requirements)`` for IR.
-        fw_score (tuple[int, int]): Tuple of ``(met_requirements, total_requirements)`` for FrameworkAdapter.
-    """
-
-    model_config = pydantic.ConfigDict(extra="forbid")
-
-    is_ir: bool = False
-    is_fw: bool = False
-    implemented_ops: set[str] = pydantic.Field(default_factory=set)
-    ir_score: tuple[int, int] = (0, 5)
-    fw_score: tuple[int, int] = (0, 4)
-
-
-def _max_score_pair(lhs: tuple[int, int], rhs: tuple[int, int]) -> tuple[int, int]:
-    """Select the higher ``(met, total)`` compliance score tuple (associative max).
-
-    Args:
-        lhs (tuple[int, int]): Left score pair.
-        rhs (tuple[int, int]): Right score pair.
-
-    Returns:
-        tuple[int, int]: Score pair with larger ``met`` count (tie-broken by ``total``).
-    """
-    return lhs if lhs >= rhs else rhs
-
-
-def _combine_file_compliance(
-    lhs: FileComplianceResult,
-    rhs: FileComplianceResult,
-) -> FileComplianceResult:
-    """Associatively merge two ``FileComplianceResult`` records.
-
-    Args:
-        lhs (FileComplianceResult): Left file compliance result.
-        rhs (FileComplianceResult): Right file compliance result.
-
-    Returns:
-        FileComplianceResult: Combined compliance result.
-    """
-    return FileComplianceResult(
-        is_ir=BOOL_ANY_MONOID.combine(lhs.is_ir, rhs.is_ir),
-        is_fw=BOOL_ANY_MONOID.combine(lhs.is_fw, rhs.is_fw),
-        implemented_ops=lhs.implemented_ops | rhs.implemented_ops,
-        ir_score=_max_score_pair(lhs.ir_score, rhs.ir_score),
-        fw_score=_max_score_pair(lhs.fw_score, rhs.fw_score),
-    )
-
-
-FILE_COMPLIANCE_MONOID: typing.Final[Monoid[FileComplianceResult]] = Monoid(
-    empty=lambda: FileComplianceResult(
-        is_ir=False,
-        is_fw=False,
-        implemented_ops=set(),
-        ir_score=(0, 5),
-        fw_score=(0, 4),
-    ),
-    semigroup=Semigroup(combine=_combine_file_compliance),
-)
 
 
 class ComplianceReport(pydantic.BaseModel):
@@ -145,9 +97,14 @@ class ComplianceReport(pydantic.BaseModel):
 
 
 __all__ = [
+    "ComplianceMismatchEntry",
     "ComplianceReport",
+    "ComplianceScoreReport",
     "FILE_COMPLIANCE_MONOID",
     "FileComplianceResult",
+    "FileComplianceStats",
+    "NamespaceAlignmentRule",
+    "SnippetComplianceReport",
     "analyze_python_file",
     "collect_files",
     "evaluate_compliance",
@@ -156,6 +113,8 @@ __all__ = [
     "get_dialect_ops",
     "parse_json_file",
     "run_compliance_check",
+    "score_fw_adapters",
+    "score_ir_classes",
     "tabulate",
 ]
 
@@ -323,121 +282,6 @@ def _extract_ast_dialect_ops(tree: ast.AST, dialect_ops: set[str]) -> set[str]:
     return implemented
 
 
-def _extract_base_class_name(base_expr: ast.expr) -> str | None:
-    """Extract the terminal class identifier from a simple, qualified, or subscripted base expression.
-
-    Recognizes ``CompilerBackend``, ``sw_ir.CompilerBackend``, ``CompilerBackend[str]``,
-    and ``sw_ir.CompilerBackend[str]``.
-
-    Args:
-        base_expr (ast.expr): Base class AST expression node.
-
-    Returns:
-        str | None: Unqualified class name if resolvable, else ``None``.
-    """
-    target = base_expr.value if isinstance(base_expr, ast.Subscript) else base_expr
-    if isinstance(target, ast.Name):
-        return target.id
-    if isinstance(target, ast.Attribute):
-        return target.attr
-    return None
-
-
-def _score_ir_method(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
-    """Score receiver and input payload parameter requirements (up to 2 points) on an IR interface method.
-
-    Args:
-        fn_node (ast.FunctionDef | ast.AsyncFunctionDef): Target ``compile`` or ``parse_to_graph`` AST node.
-
-    Returns:
-        int: Additional points in ``{0, 1, 2}`` (1 for receiver/staticmethod, 1 for input argument).
-    """
-    is_static = any(
-        (isinstance(d, ast.Name) and d.id == "staticmethod")
-        or (isinstance(d, ast.Attribute) and d.attr == "staticmethod")
-        for d in fn_node.decorator_list
-    )
-    positional = list(fn_node.args.posonlyargs) + list(fn_node.args.args)
-    kwonly = list(fn_node.args.kwonlyargs)
-    has_varargs = fn_node.args.vararg is not None
-
-    if is_static:
-        has_input = len(positional) + len(kwonly) >= 1 or has_varargs
-        return 2 if has_input else 1
-
-    if not positional:
-        return 0
-    has_input = (len(positional) - 1 + len(kwonly)) >= 1 or has_varargs
-    return 2 if has_input else 1
-
-
-def _score_ir_classes(tree: ast.AST) -> tuple[bool, tuple[int, int]]:
-    """Detect ``CompilerBackend`` / ``GraphFrontend`` subclasses and score 5 genuine requirements from ``0/5``.
-
-    Requirements (1 point each):
-        1. Valid ``ast.ClassDef`` declaration.
-        2. Inherits ``CompilerBackend`` or ``GraphFrontend`` (including qualified/subscripted forms).
-        3. Defines ``compile`` (backend) or ``parse_to_graph`` (frontend).
-        4. Declares method receiver (``self``/``cls``) or ``@staticmethod``.
-        5. Accepts at least one input payload parameter (any valid parameter name).
-
-    Args:
-        tree (ast.AST): Parsed Python AST.
-
-    Returns:
-        tuple[bool, tuple[int, int]]: ``(is_ir, (met_requirements, 5))``.
-    """
-    is_ir = False
-    best_req_met = 0
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.ClassDef):
-            continue
-        base_names = {_extract_base_class_name(b) for b in node.bases}
-        is_backend = "CompilerBackend" in base_names
-        is_frontend = "GraphFrontend" in base_names
-        if not (is_backend or is_frontend):
-            continue
-        is_ir = True
-        current_met = 2  # (1) ClassDef + (2) inherits CompilerBackend / GraphFrontend
-        target_method = "compile" if is_backend else "parse_to_graph"
-        for item in node.body:
-            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == target_method:
-                current_met += 1 + _score_ir_method(item)
-                break
-        best_req_met = max(best_req_met, current_met)
-    return is_ir, ((best_req_met, 5) if is_ir else (0, 5))
-
-
-def _score_fw_adapters(tree: ast.AST) -> tuple[bool, tuple[int, int]]:
-    """Detect ``FrameworkAdapter`` / ``Importer`` classes and compute their compliance score.
-
-    Args:
-        tree (ast.AST): Parsed Python AST.
-
-    Returns:
-        tuple[bool, tuple[int, int]]: ``(is_fw, (met_requirements, 4))``.
-    """
-    is_fw = False
-    best_req_met = 0
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.ClassDef):
-            continue
-        has_fw_dec = any(
-            isinstance(d, ast.Call) and isinstance(d.func, ast.Name) and d.func.id == "register_framework"
-            for d in node.decorator_list
-        )
-        if "Adapter" in node.name or "Importer" in node.name or has_fw_dec:
-            is_fw = True
-            current_met = 2
-            methods = {n.name for n in node.body if isinstance(n, ast.FunctionDef)}
-            if methods & {"convert", "import_func", "parse"}:
-                current_met += 1
-            if methods & {"definitions", "import_jaxpr"}:
-                current_met += 1
-            best_req_met = max(best_req_met, current_met)
-    return is_fw, ((best_req_met, 4) if is_fw else (0, 4))
-
-
 def analyze_python_file(filepath: str, dialect_ops: set[str]) -> FileComplianceResult:
     """Analyze a Python file for IR, FrameworkAdapter, and Dialect compliance.
 
@@ -455,8 +299,8 @@ def analyze_python_file(filepath: str, dialect_ops: set[str]) -> FileComplianceR
     except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
         return FileComplianceResult()
 
-    is_ir, ir_score = _score_ir_classes(tree)
-    is_fw, fw_score = _score_fw_adapters(tree)
+    is_ir, ir_score = score_ir_classes(tree)
+    is_fw, fw_score = score_fw_adapters(tree)
     implemented = _extract_ast_dialect_ops(tree, dialect_ops)
     implemented.update(extract_dynamic_definitions(tree, filepath, dialect_ops))
 

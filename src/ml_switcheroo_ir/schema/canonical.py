@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import typing
-from collections.abc import Mapping
-from enum import Enum
-from types import MappingProxyType
 
 import typing_extensions
+from ml_switcheroo_types.op_schema import (
+    ALLOWED_STRUCTURAL_BOUNDARY_ATTRS,
+    COMMON_FRONTEND_TO_ONNX_OP_ALIASES,
+    STRUCTURAL_BOUNDARY_DOMAINS,
+    CanonicalOpFamily,
+    canonical_family_domain,
+    canonicalize_common_op_alias,
+    is_structural_boundary_op,
+)
 
 if typing.TYPE_CHECKING:
     from ml_switcheroo_ir.errors import IrDomainError
@@ -42,96 +48,8 @@ __all__ = [
 ]
 
 
-class CanonicalOpFamily(str, Enum):
-    """Closed algebraic enumeration of canonical Tier-0 IR operator catalog families.
-
-    Attributes:
-        STRUCTURAL (CanonicalOpFamily): Graph boundary pseudo-ops (``'Input'``, ``'Output'``).
-        ONNX (CanonicalOpFamily): Standard ONNX core operators (``'ai.onnx'``).
-        CUSTOM (CanonicalOpFamily): Transformer, CNN, and XLA/HLO custom primitives (``'ml.switcheroo.custom'``).
-        STATE (CanonicalOpFamily): Stateful variable and optimizer buffer mutations (``'ml.switcheroo.state'``).
-        CHEX (CanonicalOpFamily): Side-effecting tensor/PyTree assertions (``'chex'``).
-        OPTAX (CanonicalOpFamily): Stateless functional optimizer/schedule primitives (``'optax'``).
-        COLLECTIVE (CanonicalOpFamily): Distributed SPMD collective communication ops (``'collective'``).
-        QUANTIZATION (CanonicalOpFamily): Block and grouped integer/FP quantization ops (``'quantization'``).
-        AUTODIFF (CanonicalOpFamily): Symbolic autodiff tangent sentinels (``'ml.switcheroo.ad'``).
-    """
-
-    STRUCTURAL = "structural"
-    ONNX = "onnx"
-    CUSTOM = "custom"
-    STATE = "state"
-    CHEX = "chex"
-    OPTAX = "optax"
-    COLLECTIVE = "collective"
-    QUANTIZATION = "quantization"
-    AUTODIFF = "autodiff"
-
-
 _STRUCTURAL_OPS: frozenset[str] = frozenset({"Input", "Output"})
 _AUTODIFF_SENTINEL_OPS: frozenset[str] = frozenset({"ZeroTangent", "NoTangent"})
-
-STRUCTURAL_BOUNDARY_DOMAINS: frozenset[str] = frozenset({"", "onnx", "ai.onnx", "abstract"})
-ALLOWED_STRUCTURAL_BOUNDARY_ATTRS: frozenset[str] = frozenset(
-    {
-        "shape",
-        "dtype",
-        "name",
-        "index",
-        "pipeline_stage",
-        "stage_id",
-        "pipeline_boundary",
-        "activation_checkpoint",
-        "recompute",
-        "checkpoint",
-    }
-)
-
-COMMON_FRONTEND_TO_ONNX_OP_ALIASES: Mapping[str, str] = MappingProxyType(
-    {
-        "Permute": "Transpose",
-        "Multiply": "Mul",
-        "Subtract": "Sub",
-        "Divide": "Div",
-        "TrueDivide": "Div",
-        "Negative": "Neg",
-        "Concatenate": "Concat",
-        "Power": "Pow",
-        "LessEqual": "LessOrEqual",
-        "GreaterEqual": "GreaterOrEqual",
-        "Maximum": "Max",
-        "Minimum": "Min",
-        "ExpandDims": "Unsqueeze",
-    }
-)
-
-
-def is_structural_boundary_op(op_type: str, domain: str = "ai.onnx") -> bool:
-    """Return True iff ``(domain, op_type)`` denotes a canonical structural graph boundary pseudo-node.
-
-    Args:
-        op_type (str): Operator mnemonic on the candidate ``LogicalNode``.
-        domain (str): Dialect domain namespace on the candidate ``LogicalNode``.
-
-    Returns:
-        bool: True when ``op_type`` is ``'Input'`` or ``'Output'`` within a structural boundary domain.
-    """
-    return op_type in _STRUCTURAL_OPS and domain in STRUCTURAL_BOUNDARY_DOMAINS
-
-
-def canonicalize_common_op_alias(op_type: str) -> str:
-    """Map common frontend and autodiff operator aliases to their canonical ONNX mnemonics.
-
-    Operators not present in ``COMMON_FRONTEND_TO_ONNX_OP_ALIASES`` are returned unchanged.
-
-    Args:
-        op_type (str): Candidate operator mnemonic (e.g. ``'Permute'``, ``'Multiply'``).
-
-    Returns:
-        str: Canonical ONNX operator mnemonic (e.g. ``'Transpose'``, ``'Mul'``) or ``op_type``.
-    """
-    return COMMON_FRONTEND_TO_ONNX_OP_ALIASES.get(op_type, op_type)
-
 
 _DOMAIN_ALIAS_TO_FAMILY: dict[str, CanonicalOpFamily] = {
     "ai.onnx": CanonicalOpFamily.ONNX,
@@ -163,62 +81,6 @@ _PROBE_ORDER: tuple[CanonicalOpFamily, ...] = (
     CanonicalOpFamily.CHEX,
     CanonicalOpFamily.OPTAX,
 )
-
-
-def _non_core_family_domain(
-    family: typing_extensions.Literal[
-        CanonicalOpFamily.CHEX,
-        CanonicalOpFamily.OPTAX,
-        CanonicalOpFamily.COLLECTIVE,
-        CanonicalOpFamily.QUANTIZATION,
-        CanonicalOpFamily.AUTODIFF,
-    ],
-) -> DialectDomain:
-    """Fold secondary ``CanonicalOpFamily`` variants to their canonical ``DialectDomain``.
-
-    Args:
-        family: Secondary operator family enum variant.
-
-    Returns:
-        DialectDomain: Canonical dialect namespace string.
-    """
-    dom: DialectDomain
-    if family is CanonicalOpFamily.CHEX:
-        dom = DialectDomain("chex")
-    elif family is CanonicalOpFamily.OPTAX:
-        dom = DialectDomain("optax")
-    elif family is CanonicalOpFamily.COLLECTIVE:
-        dom = DialectDomain("collective")
-    elif family is CanonicalOpFamily.QUANTIZATION:
-        dom = DialectDomain("quantization")
-    elif family is CanonicalOpFamily.AUTODIFF:
-        dom = DialectDomain("ml.switcheroo.ad")
-    else:
-        typing_extensions.assert_never(family)
-    return dom
-
-
-def canonical_family_domain(family: CanonicalOpFamily) -> DialectDomain:
-    """Exhaustively map any ``CanonicalOpFamily`` member to its canonical ``DialectDomain``.
-
-    Args:
-        family (CanonicalOpFamily): Closed operator catalog family variant.
-
-    Returns:
-        DialectDomain: Canonical IR domain namespace for ``family``.
-    """
-    dom: DialectDomain
-    if family is CanonicalOpFamily.STRUCTURAL:
-        dom = DialectDomain("ai.onnx")
-    elif family is CanonicalOpFamily.ONNX:
-        dom = DialectDomain("ai.onnx")
-    elif family is CanonicalOpFamily.CUSTOM:
-        dom = DialectDomain("ml.switcheroo.custom")
-    elif family is CanonicalOpFamily.STATE:
-        dom = DialectDomain("ml.switcheroo.state")
-    else:
-        dom = _non_core_family_domain(family)
-    return dom
 
 
 def _lookup_in_non_core_family(

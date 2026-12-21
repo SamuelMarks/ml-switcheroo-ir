@@ -814,8 +814,8 @@ def test_schema_catalog_entry_parsing_and_onnx_edge_cases(tmp_path: Path) -> Non
     mixed_ops_json.write_text('{"ops": ["not_a_dict", {"name": "OkOp", "attributes": ["bad_attr"]}]}', encoding="utf-8")
     assert "OkOp" in load_op_schema_catalog("mixed_ops.json", "ai.onnx", json_path=mixed_ops_json)
     with mock.patch("ml_switcheroo_ir.schema.base.find_schema_file", return_value=None):
-        bundled_state = load_op_schema_catalog("state_ops.json", "ml.switcheroo.state")
-        assert "ReadVariable" in bundled_state
+        bundled_onnx = load_bundled_catalog_json("onnx_ops.json")
+        assert bundled_onnx is not None and "Add" in bundled_onnx
     with mock.patch("importlib.resources.files", side_effect=OSError("bad pkg")):
         assert load_bundled_catalog_json("onnx_ops.json") is None
 

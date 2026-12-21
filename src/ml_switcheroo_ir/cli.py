@@ -325,15 +325,35 @@ def _is_non_overload_function_def(stmt: ast.stmt, sym_name: str) -> bool:
     )
 
 
+def _locate_cli_package_root(top_pkg: str) -> Path | None:
+    """Resolve the package source root for ``ml_switcheroo_ir`` or Tier-0 ``ml_switcheroo_types``.
+
+    Args:
+        top_pkg (str): Top-level Python package identifier.
+
+    Returns:
+        Path | None: Parent directory containing ``top_pkg`` if discoverable, else ``None``.
+    """
+    if top_pkg == "ml_switcheroo_ir":
+        return Path(__file__).resolve().parent.parent
+    if top_pkg == "ml_switcheroo_types":
+        import importlib.util
+
+        spec = importlib.util.find_spec("ml_switcheroo_types")
+        if spec is not None and spec.origin is not None:
+            return Path(spec.origin).resolve().parent.parent
+    return None
+
+
 def _resolve_package_symbol_ast(
     mod_path: str,
     sym_name: str,
     visited: set[tuple[str, str]] | None = None,
 ) -> ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | None:
-    """Resolve an exported class or function AST node across ``ml_switcheroo_ir`` modules.
+    """Resolve an exported class or function AST node across ``ml_switcheroo_ir`` and ``ml_switcheroo_types``.
 
     Args:
-        mod_path (str): Dotted module path inside ``ml_switcheroo_ir``.
+        mod_path (str): Dotted module path inside ``ml_switcheroo_ir`` or ``ml_switcheroo_types``.
         sym_name (str): Symbol name to locate.
         visited (set[tuple[str, str]] | None): Cycle-detection set.
 
@@ -345,8 +365,10 @@ def _resolve_package_symbol_ast(
         return None
     seen.add((mod_path, sym_name))
 
-    pkg_root = Path(__file__).resolve().parent.parent
     parts = mod_path.split(".")
+    pkg_root = _locate_cli_package_root(parts[0])
+    if pkg_root is None:
+        return None
     cand_init = pkg_root.joinpath(*parts, "__init__.py")
     py_file = cand_init if cand_init.is_file() else pkg_root.joinpath(*parts[:-1], f"{parts[-1]}.py")
     if not py_file.is_file():

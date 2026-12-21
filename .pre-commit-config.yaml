@@ -1,6 +1,13 @@
 repos:
   - repo: local
     hooks:
+      - id: check-no-json-files
+        name: Enforce Zero Tracked JSON Files
+        entry: bash -c '! git ls-files | grep -iE "\.json(\.gz|\.zst)?$"'
+        language: system
+        pass_filenames: false
+        always_run: true
+
       - id: ruff-format
         name: Ruff Format
         entry: ruff format .

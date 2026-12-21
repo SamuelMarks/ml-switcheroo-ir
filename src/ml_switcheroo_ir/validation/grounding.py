@@ -8,11 +8,15 @@ import logging
 import os
 import typing
 from collections.abc import Collection, Mapping, Sequence
-from enum import Enum
 from pathlib import Path
 
-import pydantic
 import typing_extensions
+from ml_switcheroo_types.diagnostics import (
+    GROUNDING_DIAGNOSTICS_MONOID,
+    DiagnosticSeverity,
+    GroundingDiagnostic,
+    GroundingReport,
+)
 
 import ml_switcheroo_ir.snapshots as _snapshots
 from ml_switcheroo_ir.graph import LogicalGraph, LogicalNode
@@ -32,7 +36,6 @@ from ml_switcheroo_ir.schema.framework_registries import (
 )
 from ml_switcheroo_ir.schema.ghost import ExtendedGhostRef
 from ml_switcheroo_ir.schema.onnx_registry import ONNX_REGISTRY, OpSchema
-from ml_switcheroo_ir.typeclasses.algebra import Monoid, tuple_monoid
 from ml_switcheroo_ir.validation.core import (
     KNOWN_SYNONYMS,
     ValidationError,
@@ -128,157 +131,6 @@ class GroundingEngineProtocol(typing.Protocol):
         Returns:
             str | None: Suggested symbol name if within distance.
         """
-
-
-class DiagnosticSeverity(str, Enum):
-    """Severity classification for grounding diagnostics.
-
-    Attributes:
-        INFO (DiagnosticSeverity): Informational grounding note.
-        WARNING (DiagnosticSeverity): Non-fatal grounding discrepancy warning.
-        ERROR (DiagnosticSeverity): Fatal ungrounded or invalid symbol error.
-    """
-
-    INFO = "INFO"
-    WARNING = "WARNING"
-    ERROR = "ERROR"
-
-
-class GroundingDiagnostic(pydantic.BaseModel):
-    """Specific diagnostic message emitted during symbol or operation verification.
-
-    Attributes:
-        field (str): The component, attribute, or operand evaluated.
-        message (str): Human-readable diagnostic explanation.
-        severity (DiagnosticSeverity): Severity level of the diagnostic.
-        suggested_fix (str | None): Suggested replacement or typo correction.
-        node_id (str): Optional graph node identifier associated with this diagnostic.
-    """
-
-    model_config = pydantic.ConfigDict(extra="forbid")
-
-    field: str = pydantic.Field(description="The component, attribute, or operand evaluated.")
-    message: str = pydantic.Field(description="Human-readable diagnostic explanation.")
-    severity: DiagnosticSeverity = pydantic.Field(
-        default=DiagnosticSeverity.ERROR,
-        description="Severity level of the diagnostic.",
-    )
-    suggested_fix: str | None = pydantic.Field(
-        default=None,
-        description="Suggested replacement or typo correction.",
-    )
-    node_id: str = pydantic.Field(default="", description="Optional graph node ID.")
-
-    @property
-    def attribute(self) -> str:
-        """Return ``field`` as an alias matching ``ValidationError.attribute``.
-
-        Returns:
-            str: Evaluated field or attribute name.
-        """
-        return self.field
-
-    @property
-    def level(self) -> ValidationLevel:
-        """Map ``DiagnosticSeverity`` exhaustively to ``ValidationLevel``.
-
-        Returns:
-            ValidationLevel: Corresponding validation severity level.
-        """
-        mapped: ValidationLevel
-        if self.severity is DiagnosticSeverity.ERROR:
-            mapped = ValidationLevel.ERROR
-        elif self.severity is DiagnosticSeverity.WARNING:
-            mapped = ValidationLevel.WARNING
-        elif self.severity is DiagnosticSeverity.INFO:
-            mapped = ValidationLevel.WARNING
-        else:
-            typing_extensions.assert_never(self.severity)
-        return mapped
-
-
-GROUNDING_DIAGNOSTICS_MONOID: typing.Final[Monoid[tuple[GroundingDiagnostic | ValidationError, ...]]] = tuple_monoid()
-
-
-class GroundingReport(pydantic.BaseModel):
-    """Unified grounding report covering both single-symbol verification and full-graph audits.
-
-    Attributes:
-        is_grounded (bool): True if grounded without fatal errors.
-        target (str): Target framework, dialect, ISA, or ``'graph'``.
-        symbol (str): Queried symbol, mnemonic, or graph name.
-        total_nodes (int): Total number of evaluated nodes (1 for single symbol).
-        grounded_count (int): Number of grounded nodes.
-        ungrounded_count (int): Number of ungrounded or hallucinated nodes.
-        hallucination_score (float): Fraction of ungrounded nodes (0.0 to 1.0).
-        diagnostics (list[GroundingDiagnostic | ValidationError]): Emitted diagnostics.
-        matched_ref (ExtendedGhostRef | None): Resolved ground-truth reference object if discovered.
-    """
-
-    model_config = pydantic.ConfigDict(arbitrary_types_allowed=True, extra="forbid")
-
-    is_grounded: bool = pydantic.Field(
-        default=True,
-        description="True if grounded without fatal errors.",
-    )
-    target: str = pydantic.Field(default="graph", description="Target framework, dialect, or ISA.")
-    symbol: str = pydantic.Field(default="", description="Queried symbol, mnemonic, or graph name.")
-    total_nodes: int = pydantic.Field(default=1, description="Total number of evaluated nodes.")
-    grounded_count: int = pydantic.Field(default=1, description="Number of grounded nodes.")
-    ungrounded_count: int = pydantic.Field(default=0, description="Number of ungrounded nodes.")
-    hallucination_score: float = pydantic.Field(default=0.0, description="Fraction of ungrounded nodes.")
-    diagnostics: list[GroundingDiagnostic | ValidationError] = pydantic.Field(
-        default_factory=list,
-        description="Collection of diagnostics produced during verification.",
-    )
-    matched_ref: ExtendedGhostRef | None = pydantic.Field(
-        default=None,
-        description="Resolved ground-truth reference object if discovered.",
-    )
-
-    @property
-    def has_errors(self) -> bool:
-        """Check if any diagnostics have ERROR severity.
-
-        Returns:
-            bool: True if any diagnostic is an ERROR, False otherwise.
-        """
-        for d in self.diagnostics:
-            if isinstance(d, GroundingDiagnostic) and d.severity == DiagnosticSeverity.ERROR:
-                return True
-            if isinstance(d, ValidationError) and d.level == ValidationLevel.ERROR:
-                return True
-        return False
-
-    def add_diagnostic(
-        self,
-        field: str,
-        message: str,
-        severity: DiagnosticSeverity = DiagnosticSeverity.ERROR,
-        suggested_fix: str | None = None,
-    ) -> None:
-        """Append a new diagnostic message and update grounding metrics.
-
-        Args:
-            field (str): Component or attribute path.
-            message (str): Human-readable error message.
-            severity (DiagnosticSeverity): Severity level of the diagnostic.
-            suggested_fix (str | None): Suggested correction or candidate symbol.
-        """
-        if severity == DiagnosticSeverity.ERROR:
-            self.is_grounded = False
-            if self.ungrounded_count == 0 and self.total_nodes == 1:
-                self.grounded_count = 0
-                self.ungrounded_count = 1
-                self.hallucination_score = 1.0
-        self.diagnostics.append(
-            GroundingDiagnostic(
-                field=field,
-                message=message,
-                severity=severity,
-                suggested_fix=suggested_fix,
-            )
-        )
 
 
 GroundingAuditReport = GroundingReport

@@ -5,6 +5,16 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
+from ml_switcheroo_types.op_schema import (
+    CORE_MLIR_DIALECT_NAMES,
+)
+from ml_switcheroo_types.op_schema import (
+    build_core_mlir_dialects as _tier0_build_core_mlir_dialects,
+)
+from ml_switcheroo_types.op_schema import (
+    resolve_mlir_op_schema as _tier0_resolve_mlir_op_schema,
+)
+
 from ml_switcheroo_ir.schema.base import (
     REGISTRY_LOCK,
     AttributeType,
@@ -121,8 +131,6 @@ _CANONICAL_MLIR_OPS: list[OpSchema] = [
     OpSchema(name="func.return", domain="mlir.func", inputs=["operands"], outputs=[]),
 ]
 
-CORE_MLIR_DIALECT_NAMES: frozenset[str] = frozenset({"arith", "math", "tensor", "linalg", "scf", "func"})
-
 
 def _load_mlir_schemas(json_path: Path | str | None = None) -> None:
     """Load unified MLIR schemas from bundled mlir_ops.json or snapshot directory.
@@ -162,24 +170,7 @@ def resolve_mlir_op_schema(
     Returns:
         OpSchema | None: Matching canonical OpSchema if registered for ``domain``, else None.
     """
-    active = MLIR_REGISTRY if registry is None else registry
-    if domain == "mlir" or domain.startswith("mlir."):
-        direct = active.get(op_type)
-        if direct is not None:
-            if domain == "mlir" or direct.domain in (domain, "mlir"):
-                return direct
-        if domain.startswith("mlir.") and "." not in op_type:
-            dialect = domain.split(".", 1)[1]
-            prefixed = active.get(f"{dialect}.{op_type}")
-            if prefixed is not None:
-                return prefixed
-        return None
-    if domain in CORE_MLIR_DIALECT_NAMES:
-        candidate_key = op_type if op_type.startswith(f"{domain}.") else f"{domain}.{op_type}"
-        found = active.get(candidate_key)
-        if found is not None and found.domain in (f"mlir.{domain}", domain, "mlir"):
-            return found
-    return None
+    return _tier0_resolve_mlir_op_schema(domain, op_type, MLIR_REGISTRY if registry is None else registry)
 
 
 def build_core_mlir_dialects(
@@ -193,15 +184,7 @@ def build_core_mlir_dialects(
     Returns:
         dict[str, dict[str, int]]: Mapping of dialect names to short op names and minimum operand counts.
     """
-    active = MLIR_REGISTRY if registry is None else registry
-    dialects: dict[str, dict[str, int]] = {d: {} for d in sorted(CORE_MLIR_DIALECT_NAMES)}
-    for full_name, schema in active.items():
-        if "." not in full_name:
-            continue
-        dialect, short_op = full_name.split(".", 1)
-        if dialect in dialects:
-            dialects[dialect][short_op] = len(schema.inputs)
-    return dialects
+    return _tier0_build_core_mlir_dialects(MLIR_REGISTRY if registry is None else registry)
 
 
 __all__ = [

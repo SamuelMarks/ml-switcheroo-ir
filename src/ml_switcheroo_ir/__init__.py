@@ -273,7 +273,7 @@ from ml_switcheroo_ir.validator import (
     estimate_graph_communication_volume,
 )
 
-__version__ = "0.0.11"
+__version__ = "0.0.12"
 
 __all__ = [
     "ACYCLIC_CANONICAL_OPTIMIZE_PIPELINE",

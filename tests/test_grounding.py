@@ -566,7 +566,9 @@ def test_grounding_against_ml_ecosystem_snapshots_golden_fallback(
 
     live_dir = get_default_snapshots_dir()
     assert live_dir != ""
-    gv_live = GroundingValidator(snapshot_manifest=str(Path(live_dir) / "stablehlo_v1.9.0.json"))
+    live_shlo_files = sorted(Path(live_dir).glob("stablehlo_v*.json"))
+    assert live_shlo_files
+    gv_live = GroundingValidator(snapshot_manifest=str(live_shlo_files[-1]))
     live_report = gv_live.audit_graph(
         LogicalGraph(
             name="LiveStableHLO",

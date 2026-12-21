@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.resources
 import json
 import typing
 from collections.abc import Sequence
@@ -820,12 +819,9 @@ def test_logical_graph_passes_validation_and_export() -> None:
 
 
 def test_schema_catalogs_mlir_and_ghost_overload_exports() -> None:
-    """Verify wgsl_ops.json resource path, MLIR_REGISTRY, ExtendedGhostRef, GhostParam, and GhostOverload."""
-    assert __version__ == "0.0.11"
+    """Verify wgsl_ops.json snapshot resolution, MLIR_REGISTRY, ExtendedGhostRef, GhostParam, and GhostOverload."""
+    assert __version__ == "0.0.12"
     assert len(MLIR_REGISTRY) > 0
-
-    wgsl_trav = importlib.resources.files("ml_switcheroo_ir.schema.catalogs").joinpath("wgsl_ops.json")
-    assert wgsl_trav.is_file()
 
     wgsl_path = get_catalog_path("wgsl_ops.json")
     assert wgsl_path.is_file()

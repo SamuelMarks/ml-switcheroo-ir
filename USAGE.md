@@ -616,7 +616,7 @@ export_schemas(out_dir="dist/schemas", include_typescript=True)
 
 ### Algebraic Typeclasses, Phantom Proofs & Total Outcomes
 
-`ml-switcheroo-ir` (`v0.0.11`) provides explicit GHC Core-inspired typeclass witness dictionaries (`ml_switcheroo_ir.typeclasses`), zero-cost refined identifiers (`ml_switcheroo_ir.identifiers`), pure canonical operator domain resolution (`resolve_canonical_op_domain`, `canonicalize_common_op_alias`, `is_structural_boundary_op`), closed ADTs (`IrDomainError`, `SymExpr`, `AttrTerm`, `NonEmpty`), deeply immutable `FrozenLogicalGraph` snapshots (`freeze_graph` / `thaw_graph`), proof-preserving `AcyclicGraphPass` pipelines, extensible `ShapeInferenceRuleRegistry` (`DEFAULT_SHAPE_RULE_REGISTRY`), and covariant cumulative `ProvenGraph` witnesses (`ml_switcheroo_ir.proofs`):
+`ml-switcheroo-ir` (`v0.0.12`) provides explicit GHC Core-inspired typeclass witness dictionaries (`ml_switcheroo_ir.typeclasses`), zero-cost refined identifiers (`ml_switcheroo_ir.identifiers`), pure canonical operator domain resolution (`resolve_canonical_op_domain`, `canonicalize_common_op_alias`, `is_structural_boundary_op`), closed ADTs (`IrDomainError`, `SymExpr`, `AttrTerm`, `NonEmpty`), deeply immutable `FrozenLogicalGraph` snapshots (`freeze_graph` / `thaw_graph`), proof-preserving `AcyclicGraphPass` pipelines, extensible `ShapeInferenceRuleRegistry` (`DEFAULT_SHAPE_RULE_REGISTRY`), and covariant cumulative `ProvenGraph` witnesses (`ml_switcheroo_ir.proofs`):
 
 ```python
 from ml_switcheroo_ir import (
@@ -876,10 +876,10 @@ Target                  Compliance %    Reqs Met    Status
 ----------------------  --------------  ----------  --------
 my_framework (Dir)      100%            4/4         PASS
 
-DIALECT Compliance (ONNX Superset, 259 total ops):
+DIALECT Compliance (ONNX Superset, 230 total ops):
 Target                  Compliance %    Ops Implemented    Status      Missing Ops
 ----------------------  --------------  -----------------  --------  -------------
-my_framework (Dir)      48.3%           125/259            FAIL                134
+my_framework (Dir)      54.3%           125/230            FAIL                105
 ```
 
 #### Generating Missing-Symbol Checklists (`-v` / `-m`)

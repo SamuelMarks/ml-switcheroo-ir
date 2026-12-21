@@ -32,26 +32,44 @@ jobs:
       with:
         node-version: '22'
 
+    - name: Enforce Zero Tracked JSON Files
+      run: |
+        if git ls-files | grep -iE '\.json(\.gz|\.zst)?$'; then
+          echo "ERROR: Tracked JSON files are forbidden in ml-switcheroo-ir (all snapshots belong in ml-ecosystem-snapshots)."
+          exit 1
+        fi
+
+    - name: Checkout ml-switcheroo-types
+      uses: actions/checkout@v7
+      with:
+        repository: SamuelMarks/ml-switcheroo-types
+        ref: v0.0.2
+        path: ml-switcheroo-types
+        persist-credentials: false
+
     - name: Checkout ml-ecosystem-snapshots
       uses: actions/checkout@v7
       with:
         repository: SamuelMarks/ml-ecosystem-snapshots
-        ref: v0.0.6
+        ref: v0.0.11
         path: ml-ecosystem-snapshots
         persist-credentials: false
 
-    - name: Link ../ml-framework-snapshots and ../ml-ecosystem-snapshots
+    - name: Link ../ml-switcheroo-types, ../ml-framework-snapshots, and ../ml-ecosystem-snapshots
       run: |
+        mv ml-switcheroo-types ../ml-switcheroo-types
         mv ml-ecosystem-snapshots ../ml-ecosystem-snapshots
         ln -s ../ml-ecosystem-snapshots ../ml-framework-snapshots
 
-    - name: Populate Ground-Truth Snapshots
+    - name: Populate Ground-Truth Snapshots & Release Wheel
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
         mkdir -p ../ml-ecosystem-snapshots/src/ml_ecosystem_snapshots/snapshots
         mkdir -p ../ml-ecosystem-snapshots/src/ml_ecosystem_snapshots/frameworks
-        gh release download v0.0.6 -p "*.json" -R SamuelMarks/ml-ecosystem-snapshots --dir ../ml-ecosystem-snapshots/src/ml_ecosystem_snapshots/snapshots --clobber || gh release download -p "*.json" -R SamuelMarks/ml-ecosystem-snapshots --dir ../ml-ecosystem-snapshots/src/ml_ecosystem_snapshots/snapshots --clobber
+        mkdir -p ../ml-ecosystem-snapshots/dist
+        gh release download v0.0.11 -p "*.json" -R SamuelMarks/ml-ecosystem-snapshots --dir ../ml-ecosystem-snapshots/src/ml_ecosystem_snapshots/snapshots --clobber
+        gh release download v0.0.11 -p "*.whl" -R SamuelMarks/ml-ecosystem-snapshots --dir ../ml-ecosystem-snapshots/dist --clobber
         cp ../ml-ecosystem-snapshots/src/ml_ecosystem_snapshots/snapshots/*_exhaustive.json ../ml-ecosystem-snapshots/src/ml_ecosystem_snapshots/frameworks/ 2>/dev/null || true
         cp ../ml-ecosystem-snapshots/src/ml_ecosystem_snapshots/snapshots/concept_map.json ../ml-ecosystem-snapshots/src/ml_ecosystem_snapshots/ 2>/dev/null || true
 
@@ -59,9 +77,11 @@ jobs:
       run: |
         npm install -g typescript
         python -m pip install --upgrade pip
-        grep -v '^ml-switcheroo-ir' ../ml-ecosystem-snapshots/requirements.txt | pip install -r /dev/stdin
-        pip install --no-deps -e ../ml-ecosystem-snapshots
-        pip install ".[dev,test]"
+        pip install ../ml-switcheroo-types
+        grep -v '^ml-switcheroo-' ../ml-ecosystem-snapshots/requirements.txt | pip install -r /dev/stdin
+        pip install --no-deps ../ml-ecosystem-snapshots/dist/ml_ecosystem_snapshots-0.0.11-py3-none-any.whl
+        pip install --no-deps -r requirements-dev.txt -r requirements-test.txt zstandard
+        pip install --no-deps -e .
 
     - name: Check Code Formatting (Ruff)
       run: ruff format --check .

@@ -2,6 +2,16 @@
 
 from __future__ import annotations
 
+from ml_switcheroo_types.phases import (
+    ComplianceVerifiedPhase,
+    DeterminismVerifiedPhase,
+    DeterministicSnapshotPhase,
+    EnvelopeAndHydratedPhase,
+    EnvelopeValidPhase,
+    FullyCertifiedSnapshotPhase,
+    HydratedRefsPhase,
+)
+
 from ml_switcheroo_ir.errors import (
     GraphCycleDiagnosticError,
     GroundingAuditBatchError,
@@ -54,8 +64,15 @@ __all__ = [
     "AcyclicAndSchemaPhase",
     "AcyclicSchemaShardingPhase",
     "AcyclicSortedPhase",
+    "ComplianceVerifiedPhase",
+    "DeterminismVerifiedPhase",
+    "DeterministicSnapshotPhase",
+    "EnvelopeAndHydratedPhase",
+    "EnvelopeValidPhase",
+    "FullyCertifiedSnapshotPhase",
     "FullyVerifiedPhase",
     "GroundedPhase",
+    "HydratedRefsPhase",
     "ProvenGraph",
     "SchemaValidPhase",
     "ShardingValidPhase",

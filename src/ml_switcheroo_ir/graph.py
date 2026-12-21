@@ -19,6 +19,15 @@ from types import MappingProxyType
 import pydantic
 import pydantic_core
 import typing_extensions
+from ml_switcheroo_types.phases import (
+    AcyclicAndSchemaPhase,
+    AcyclicSchemaShardingPhase,
+    AcyclicSortedPhase,
+    FullyVerifiedPhase,
+    GroundedPhase,
+    SchemaValidPhase,
+    ShardingValidPhase,
+)
 from pydantic_core import core_schema
 
 from ml_switcheroo_ir.distributed import (
@@ -3370,34 +3379,6 @@ FROZEN_LOGICAL_GRAPH_HASH: HashableWitness[FrozenLogicalGraph] = HashableWitness
 _ProofPhaseT_co = typing.TypeVar("_ProofPhaseT_co", covariant=True)
 
 
-class AcyclicSortedPhase:
-    """Phantom phase tag witnessing strict DAG acyclicity and topological node ordering."""
-
-
-class SchemaValidPhase:
-    """Phantom phase tag witnessing zero ERROR-level schema/dialect/hardware diagnostics."""
-
-
-class ShardingValidPhase:
-    """Phantom phase tag witnessing valid SPMD PartitionSpec propagation and pipeline stages."""
-
-
-class GroundedPhase:
-    """Phantom phase tag witnessing 100% anti-hallucination snapshot grounding."""
-
-
-class AcyclicAndSchemaPhase(AcyclicSortedPhase, SchemaValidPhase):
-    """Cumulative phantom phase witnessing both ``AcyclicSortedPhase`` and ``SchemaValidPhase``."""
-
-
-class AcyclicSchemaShardingPhase(AcyclicAndSchemaPhase, ShardingValidPhase):
-    """Cumulative phantom phase witnessing ``AcyclicSortedPhase``, ``SchemaValidPhase``, and ``ShardingValidPhase``."""
-
-
-class FullyVerifiedPhase(AcyclicSchemaShardingPhase, GroundedPhase):
-    """Cumulative phantom phase witnessing all four static IR verification invariants."""
-
-
 @dataclass(frozen=True)
 class ProvenGraph(typing.Generic[_ProofPhaseT_co]):
     """Deeply immutable, covariant proof-carrying graph witness ``ProvenGraph[_ProofPhaseT_co]``.
@@ -3443,6 +3424,14 @@ class ProvenGraph(typing.Generic[_ProofPhaseT_co]):
             else tuple(k for k, _ in frozen.nodes)
         )
         return cls(frozen_graph=frozen, ordered_node_ids=ids)
+
+    def as_grounded(self) -> ProvenGraph[GroundedPhase]:
+        """Mint a ``GroundedPhase`` witness sharing ``frozen_graph`` and ``ordered_node_ids``.
+
+        Returns:
+            ProvenGraph[GroundedPhase]: Grounded proof witness satisfying ``ProvenGraphLikeProtocol``.
+        """
+        return ProvenGraph(frozen_graph=self.frozen_graph, ordered_node_ids=self.ordered_node_ids)
 
     def to_json(self, indent: int = 2) -> str:
         """Serialize this ``ProvenGraph`` witness to a deterministic JSON string.

@@ -6,6 +6,7 @@ import argparse
 import ast
 import json
 import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -247,6 +248,18 @@ def _ecosystem_cache_dir(snapshots_dir: Path) -> Path | None:
     return None
 
 
+def _snapshot_sort_key(path: Path) -> tuple[tuple[int, ...], str]:
+    """Build a natural semantic-version sort key for snapshot filenames.
+
+    Args:
+        path (Path): Snapshot file path.
+
+    Returns:
+        tuple[tuple[int, ...], str]: Numeric version tuple followed by filename tie-breaker.
+    """
+    return (tuple(int(tok) for tok in re.findall(r"\d+", path.stem)), path.name)
+
+
 def _glob_snapshots(snapshots_dir: Path, pattern: str) -> list[Path]:
     """Glob ``pattern`` in ``snapshots_dir`` with local ecosystem cache fallback for gitignored manifests.
 
@@ -257,12 +270,12 @@ def _glob_snapshots(snapshots_dir: Path, pattern: str) -> list[Path]:
     Returns:
         list[Path]: Sorted matching snapshot file paths.
     """
-    direct = sorted(snapshots_dir.glob(pattern))
+    direct = sorted(snapshots_dir.glob(pattern), key=_snapshot_sort_key)
     if direct:
         return direct
     cache_dir = _ecosystem_cache_dir(snapshots_dir)
     if cache_dir is not None:
-        return sorted(cache_dir.glob(pattern))
+        return sorted(cache_dir.glob(pattern), key=_snapshot_sort_key)
     return []
 
 
@@ -387,9 +400,9 @@ def _find_stablehlo_snapshot_file(snapshots_dir: Path) -> Path | None:
     Returns:
         Path | None: Resolved Path to StableHLO JSON file if found, or None.
     """
-    exhaustive_candidate = _resolve_snapshot_file(snapshots_dir, "stablehlo_exhaustive.json")
-    if exhaustive_candidate.is_file():
-        return exhaustive_candidate
+    direct_exhaustive = snapshots_dir / "stablehlo_exhaustive.json"
+    if direct_exhaustive.is_file():
+        return direct_exhaustive
 
     fw_exhaustive = snapshots_dir.parent / "frameworks" / "stablehlo_exhaustive.json"
     if fw_exhaustive.is_file():
@@ -943,9 +956,23 @@ def _compare_onnx_op_against_spec(op_name: str, schema: OpSchema, gt: Mapping[st
     exact = bool(gt.get("exact_version"))
     if (exact and schema.version != gt_ver) or (not exact and schema.version < gt_ver):
         errors.append(f"ONNX op '{op_name}' version {schema.version} incompatible with {src} version {gt_ver}.")
-    if schema.inputs != gt.get("inputs", []):
+    raw_gt_in = gt.get("inputs", [])
+    gt_in = [str(x) for x in raw_gt_in] if isinstance(raw_gt_in, list) else []
+    in_ok = (
+        schema.inputs == gt_in
+        if (exact or schema.version <= gt_ver)
+        else (len(schema.inputs) >= len(gt_in) and schema.inputs[: len(gt_in)] == gt_in)
+    )
+    if not in_ok:
         errors.append(f"ONNX op '{op_name}' inputs {schema.inputs} != {src} inputs {gt.get('inputs')}.")
-    if schema.outputs != gt.get("outputs", []):
+    raw_gt_out = gt.get("outputs", [])
+    gt_out = [str(x) for x in raw_gt_out] if isinstance(raw_gt_out, list) else []
+    out_ok = (
+        schema.outputs == gt_out
+        if (exact or schema.version <= gt_ver)
+        else (len(schema.outputs) >= len(gt_out) and schema.outputs[: len(gt_out)] == gt_out)
+    )
+    if not out_ok:
         errors.append(f"ONNX op '{op_name}' outputs {schema.outputs} != {src} outputs {gt.get('outputs')}.")
     gt_attrs = gt.get("attributes")
     if isinstance(gt_attrs, Mapping):
@@ -953,17 +980,41 @@ def _compare_onnx_op_against_spec(op_name: str, schema: OpSchema, gt: Mapping[st
     return errors
 
 
+def _load_installed_package_onnx_specs() -> dict[str, dict[str, JsonValue]]:
+    """Load canonical ONNX specs bundled inside the installed ``ml_ecosystem_snapshots`` package.
+
+    Returns:
+        dict[str, dict[str, JsonValue]]: Ground-truth ONNX specs from the installed wheel, or empty dict.
+    """
+    from ml_switcheroo_ir.snapshots import _resolve_package_snapshots_dir
+
+    pkg_dir_str = _resolve_package_snapshots_dir()
+    if not pkg_dir_str:
+        return {}
+    pkg_candidates = [
+        p
+        for p in _glob_snapshots(Path(pkg_dir_str), "onnx_*.json")
+        if not p.name.startswith("onnxruntime") and p.name != "onnx_ops.json"
+    ]
+    if not pkg_candidates:
+        return {}
+    specs, _ = _load_onnx_ground_truth(pkg_candidates[-1])
+    return specs
+
+
 def _supplement_onnx_defs_specs(
     snap_specs: Mapping[str, dict[str, JsonValue]],
     is_partial: bool,
     target_versions: Mapping[str, int] | None = None,
+    allow_package_supplement: bool = False,
 ) -> dict[str, dict[str, JsonValue]]:
-    """Supplement partial ONNX category snapshots with canonical ``onnx.defs`` schemas.
+    """Supplement partial ONNX category snapshots with canonical package or ``onnx.defs`` schemas.
 
     Args:
         snap_specs (Mapping[str, dict[str, JsonValue]]): Specs parsed directly from ``onnx_*.json``.
         is_partial (bool): Whether the JSON file was a partial category summary.
         target_versions (Mapping[str, int] | None): Optional desired opset ``since_version`` per op name.
+        allow_package_supplement (bool): Whether to supplement from installed ``ml_ecosystem_snapshots`` wheel.
 
     Returns:
         dict[str, dict[str, JsonValue]]: Complete ground-truth spec dictionary.
@@ -971,6 +1022,10 @@ def _supplement_onnx_defs_specs(
     full_specs = dict(snap_specs)
     if not is_partial:
         return full_specs
+    if allow_package_supplement:
+        for pkg_op_name, pkg_spec in _load_installed_package_onnx_specs().items():
+            if pkg_op_name not in full_specs:
+                full_specs[pkg_op_name] = pkg_spec
     repo_root = str(Path(__file__).resolve().parent.parent)
     if repo_root not in sys.path:
         sys.path.insert(0, repo_root)
@@ -1036,7 +1091,11 @@ def verify_onnx_grounding(snapshots_dir: Path | None = None, *, strict: bool = F
     if not ONNX_REGISTRY or snapshots_dir is None:
         return errors
 
-    candidates = [p for p in _glob_snapshots(snapshots_dir, "onnx*.json") if p.name != "onnxruntime.json"]
+    candidates = [
+        p
+        for p in _glob_snapshots(snapshots_dir, "onnx*.json")
+        if not p.name.startswith("onnxruntime") and p.name != "onnx_ops.json"
+    ]
     if not candidates:
         return errors + _missing_snapshot_error("ONNX", "onnx_*.json", snapshots_dir, strict)
 
@@ -1050,10 +1109,12 @@ def verify_onnx_grounding(snapshots_dir: Path | None = None, *, strict: bool = F
                 _compare_onnx_op_against_spec(snap_op_name, ONNX_REGISTRY[snap_op_name], snap_gt, onnx_file.name)
             )
 
+    is_eco_dir = "ml-ecosystem-snapshots" in str(snapshots_dir) or "ml_ecosystem_snapshots" in str(snapshots_dir)
     full_specs = _supplement_onnx_defs_specs(
         snap_specs,
         is_partial,
         target_versions={op_name: schema.version for op_name, schema in ONNX_REGISTRY.items()},
+        allow_package_supplement=is_eco_dir,
     )
     for op_name, schema in ONNX_REGISTRY.items():
         if op_name not in full_specs:
@@ -1148,7 +1209,11 @@ def verify_mlir_grounding(snapshots_dir: Path, *, strict: bool = False) -> list[
     errors = _verify_registry_structural_integrity(MLIR_REGISTRY, "MLIR_REGISTRY", allowed_mlir_domains, "MLIR")
     mlir_file = snapshots_dir / "mlir_v0.4.30.json"
     if not mlir_file.is_file():
-        candidates = [p for p in sorted(snapshots_dir.glob("mlir*.json")) if not p.name.endswith("_exhaustive.json")]
+        candidates = [
+            p
+            for p in sorted(snapshots_dir.glob("mlir*.json"), key=_snapshot_sort_key)
+            if not p.name.endswith("_exhaustive.json")
+        ]
         if not candidates:
             return errors + _missing_snapshot_error("MLIR", "mlir_*.json", snapshots_dir, strict)
         mlir_file = candidates[-1]
@@ -1179,18 +1244,38 @@ def verify_mlir_grounding(snapshots_dir: Path, *, strict: bool = False) -> list[
     return errors
 
 
+def _resolve_package_src_root(top_pkg: str) -> Path | None:
+    """Resolve the source directory containing ``top_pkg`` (``ml_switcheroo_ir`` or ``ml_switcheroo_types``).
+
+    Args:
+        top_pkg (str): Top-level Python package name.
+
+    Returns:
+        Path | None: Directory containing the package directory, or ``None`` if unsupported.
+    """
+    if top_pkg == "ml_switcheroo_ir":
+        return Path(__file__).resolve().parent.parent / "src"
+    if top_pkg == "ml_switcheroo_types":
+        import importlib.util
+
+        spec = importlib.util.find_spec("ml_switcheroo_types")
+        if spec is not None and spec.origin is not None:
+            return Path(spec.origin).resolve().parent.parent
+    return None
+
+
 def _locate_package_module_file(mod_path: str) -> Path | None:
-    """Map a dotted ``ml_switcheroo_ir`` module path to its ``.py`` file under ``src/``.
+    """Map a dotted ``ml_switcheroo_ir`` or ``ml_switcheroo_types`` module path to its ``.py`` file.
 
     Args:
         mod_path (str): Dotted Python module path (e.g. ``'ml_switcheroo_ir.graph'``).
 
     Returns:
-        Path | None: Resolved source ``.py`` file if it exists under ``src/``, else None.
+        Path | None: Resolved source ``.py`` file if it exists, else None.
     """
-    src_root = Path(__file__).resolve().parent.parent / "src"
     parts = mod_path.split(".")
-    if not parts or parts[0] != "ml_switcheroo_ir":
+    src_root = _resolve_package_src_root(parts[0])
+    if src_root is None:
         return None
     pkg_init = src_root.joinpath(*parts, "__init__.py")
     if pkg_init.is_file():
@@ -1360,7 +1445,7 @@ def verify_ir_snapshot_grounding(snapshots_dir: Path, *, strict: bool = False) -
     if not ir_file.is_file():
         ir_file = snapshots_dir / "ir_v0.0.4.json"
     if not ir_file.is_file():
-        candidates = sorted(snapshots_dir.glob("ir_v*.json"))
+        candidates = sorted(snapshots_dir.glob("ir_v*.json"), key=_snapshot_sort_key)
         if not candidates:
             return _missing_snapshot_error("IR", "ir_v*.json", snapshots_dir, strict)
         ir_file = candidates[-1]

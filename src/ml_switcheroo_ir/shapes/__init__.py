@@ -1,8 +1,4 @@
-"""Symbolic shape system, dimension algebra, broadcasting, and shape inference.
-
-Provides zero-dependency symbolic dimension representation, algebraic expression trees,
-polynomial canonicalization, NumPy-compliant broadcasting, and matrix multiplication shape inference.
-"""
+"""Symbolic shape algebra, polynomial canonicalization, and shape inference rules."""
 
 from __future__ import annotations
 
@@ -35,6 +31,7 @@ from ml_switcheroo_ir.shapes.ast import (
     sym_expr_free_vars,
     sym_expr_simplify,
 )
+from ml_switcheroo_ir.shapes.custom_rules import DTypeTransferContext, DTypeTransferFn
 from ml_switcheroo_ir.shapes.inference import (
     DEFAULT_SHAPE_RULE_REGISTRY,
     DIMENSION_EQ,
@@ -43,8 +40,6 @@ from ml_switcheroo_ir.shapes.inference import (
     SHAPE_RULE_REGISTRY_MONOID,
     SHAPE_TRANSFER_REGISTRY,
     SHAPE_TRANSFER_WITNESSES,
-    DTypeTransferContext,
-    DTypeTransferFn,
     ShapeInferenceRuleRegistry,
     ShapeNodeProtocol,
     ShapeTracker,

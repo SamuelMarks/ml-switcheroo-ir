@@ -33,6 +33,33 @@ __all__ = [
 ]
 
 
+_PROTO_FLOAT_RE = re.compile(r"\bf:\s*(-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)")
+_PROTO_REPEATED_INTS_RE = re.compile(r"\bints:\s*(-?\d+)")
+_PROTO_REPEATED_FLOATS_RE = re.compile(r"\bfloats:\s*(-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)")
+_PROTO_REPEATED_STRINGS_RE = re.compile(r'\bstrings:\s*"([^"]*)"')
+
+
+def _parse_repeated_proto_default(raw: str) -> list[int] | list[float] | list[str] | None:
+    """Extract repeated ``ints``, ``floats``, or ``strings`` fields from protobuf text format.
+
+    Args:
+        raw (str): Raw protobuf text default representation.
+
+    Returns:
+        list[int] | list[float] | list[str] | None: Parsed repeated scalar list or ``None``.
+    """
+    ints_matches = _PROTO_REPEATED_INTS_RE.findall(raw)
+    if ints_matches:
+        return [int(v) for v in ints_matches]
+    floats_matches = _PROTO_REPEATED_FLOATS_RE.findall(raw)
+    if floats_matches:
+        return [float(v) for v in floats_matches]
+    strings_matches = _PROTO_REPEATED_STRINGS_RE.findall(raw)
+    if strings_matches:
+        return list(strings_matches)
+    return None
+
+
 def _parse_onnx_proto_default(raw: AttributeValue) -> AttributeValue:
     """Parse protobuf text format attribute default value into a native Python scalar or list.
 
@@ -40,20 +67,21 @@ def _parse_onnx_proto_default(raw: AttributeValue) -> AttributeValue:
         raw (AttributeValue): Raw default representation from snapshot.
 
     Returns:
-        AttributeValue: Parsed Python int, float, string, or original value.
+        AttributeValue: Parsed Python int, float, string, list, or original value.
     """
     if not isinstance(raw, str):
         return raw
+    repeated = _parse_repeated_proto_default(raw)
+    if repeated is not None:
+        return repeated
     m_i = re.search(r"\bi:\s*(-?\d+)", raw)
     if m_i:
         return int(m_i.group(1))
-    m_f = re.search(r"\bf:\s*(-?[\d\.]+)", raw)
+    m_f = _PROTO_FLOAT_RE.search(raw)
     if m_f:
         return float(m_f.group(1))
     m_s = re.search(r'\bs:\s*"([^"]*)"', raw)
-    if m_s:
-        return m_s.group(1)
-    return raw
+    return m_s.group(1) if m_s else raw
 
 
 def _parse_onnx_fallback_ops(

@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import typing
+from collections.abc import Mapping
 from pathlib import Path
+
+if typing.TYPE_CHECKING:
+    from ml_switcheroo_types.ghost import ExtendedGhostRef
+    from ml_switcheroo_types.op_schema import OpSchema
+    from ml_switcheroo_types.types import JsonValue
 
 
 def _dir_has_json_files(directory: str) -> bool:
@@ -269,3 +276,47 @@ def find_schema_file(filename: str, override_path: Path | str | None = None) -> 
         return sibling_schema
 
     return None
+
+
+def lookup_dialect_catalog_path(dialect_or_filename: str) -> Path | None:
+    """Resolve a centralized `*_ops.json` catalog path from ``ml_ecosystem_snapshots.catalogs``.
+
+    Args:
+        dialect_or_filename (str): Dialect stem (e.g. ``'wgsl'``) or ``'<stem>_ops.json'`` filename.
+
+    Returns:
+        Path | None: Existing ``Path`` inside ``ml_ecosystem_snapshots.catalogs`` if found, else ``None``.
+    """
+    from ml_switcheroo_ir.schema._loader import resolve_snapshot_catalog_path
+
+    return resolve_snapshot_catalog_path(dialect_or_filename)
+
+
+def lookup_dialect_op_catalog(dialect_or_filename: str) -> dict[str, OpSchema]:
+    """Load and hydrate canonical ``OpSchema`` records for a dialect from ``ml_ecosystem_snapshots.catalogs``.
+
+    Args:
+        dialect_or_filename (str): Dialect stem or ``'<stem>_ops.json'`` filename.
+
+    Returns:
+        dict[str, OpSchema]: Hydrated ``OpSchema`` dictionary keyed by canonical operator name.
+    """
+    from ml_switcheroo_ir.schema._loader import load_snapshot_op_schema_catalog
+
+    return load_snapshot_op_schema_catalog(dialect_or_filename)
+
+
+def hydrate_snapshot_symbol(raw_item: Mapping[str, JsonValue]) -> ExtendedGhostRef | None:
+    """Hydrate a raw snapshot dictionary into an ``ExtendedGhostRef`` via ``ml_ecosystem_snapshots``.
+
+    Args:
+        raw_item (Mapping[str, JsonValue]): Raw GhostRef dictionary payload.
+
+    Returns:
+        ExtendedGhostRef | None: Hydrated ``ExtendedGhostRef`` on valid payload, else ``None``.
+    """
+    from ml_ecosystem_snapshots.introspection.inspector import GhostInspector
+    from ml_switcheroo_types.typeclasses.outcome import Ok
+
+    res = GhostInspector.hydrate(dict(raw_item))
+    return res.value if isinstance(res, Ok) else None

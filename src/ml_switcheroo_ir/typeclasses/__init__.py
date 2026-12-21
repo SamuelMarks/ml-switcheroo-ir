@@ -1,10 +1,13 @@
-"""Explicit GHC Core-style typeclass witness dictionaries, closed outcome ADTs, and recursion schemes."""
+"""Explicit frozen typeclass witnesses and algebraic structures for ml_switcheroo_ir."""
 
 from __future__ import annotations
 
 from ml_switcheroo_ir.typeclasses.algebra import (
     BOOL_ALL_MONOID,
     BOOL_ANY_MONOID,
+    FLOAT_EQ,
+    FLOAT_HASH,
+    FLOAT_ORD,
     INT_EQ,
     INT_HASH,
     INT_ORD,
@@ -45,16 +48,28 @@ from ml_switcheroo_ir.typeclasses.algebra import (
     nonempty_semigroup,
     pair_hash_witness,
     product_monoid,
+    tuple_eq,
     tuple_hash_witness,
     tuple_monoid,
+    tuple_ord,
 )
 from ml_switcheroo_ir.typeclasses.codec import (
+    UTF8_BYTES_STR_CODEC,
     Codec,
     CodecError,
     JsonCodec,
     Pretty,
     PythonExprEmit,
     compose_codec,
+    decode_numeric_list,
+    decode_opt_bool,
+    decode_opt_float,
+    decode_opt_int,
+    decode_opt_shape,
+    decode_opt_str,
+    decode_req_float,
+    decode_req_int,
+    decode_req_str,
     dict_str_codec,
     imap_codec,
     list_codec,
@@ -63,10 +78,7 @@ from ml_switcheroo_ir.typeclasses.codec import (
     refine_codec,
     tuple_codec,
 )
-from ml_switcheroo_ir.typeclasses.fold import (
-    EndoRewrite,
-    RecursiveFold,
-)
+from ml_switcheroo_ir.typeclasses.fold import EndoRewrite, RecursiveFold
 from ml_switcheroo_ir.typeclasses.outcome import (
     Err,
     Invalid,
@@ -111,6 +123,9 @@ __all__ = [
     "EndoRewrite",
     "Eq",
     "Err",
+    "FLOAT_EQ",
+    "FLOAT_HASH",
+    "FLOAT_ORD",
     "HashableWitness",
     "INT_EQ",
     "INT_HASH",
@@ -137,6 +152,7 @@ __all__ = [
     "STR_ORD",
     "Semigroup",
     "Semiring",
+    "UTF8_BYTES_STR_CODEC",
     "Valid",
     "Validation",
     "and_then",
@@ -147,6 +163,15 @@ __all__ = [
     "contramap_eq",
     "contramap_hash",
     "contramap_ord",
+    "decode_numeric_list",
+    "decode_opt_bool",
+    "decode_opt_float",
+    "decode_opt_int",
+    "decode_opt_shape",
+    "decode_opt_str",
+    "decode_req_float",
+    "decode_req_int",
+    "decode_req_str",
     "dict_monoid",
     "dict_str_codec",
     "dual_semigroup",
@@ -183,8 +208,10 @@ __all__ = [
     "traverse_validation",
     "traverse_validation_ne",
     "tuple_codec",
+    "tuple_eq",
     "tuple_hash_witness",
     "tuple_monoid",
+    "tuple_ord",
     "validation_ne_to_tuple",
     "validation_to_result",
     "validation_tuple_to_ne",

@@ -2732,6 +2732,10 @@ def test_registry_generators_and_verify_grounding_remaining_branches(tmp_path: P
     assert _parse_proto_default_str("(1, 2)") == "(1, 2)"
     assert _parse_proto_default_str("{1, 2}") == "{1, 2}"
     assert _parse_proto_default_str("unparseable(") == "unparseable("
+    assert _parse_proto_default_str("f: 1e-05") == 1e-05
+    assert _parse_proto_default_str("ints: 0\nints: 2\nints: 3") == [0, 2, 3]
+    assert _parse_proto_default_str("floats: 1.5\nfloats: 1e-05") == [1.5, 1e-05]
+    assert _parse_proto_default_str('strings: "Tanh"\nstrings: "Relu"') == ["Tanh", "Relu"]
     assert extract_onnx_from_snapshot_json(tmp_path / "missing.json") == {}
     non_map_snap = tmp_path / "onnx_list.json"
     non_map_snap.write_text("[1, 2]", encoding="utf-8")
@@ -2752,6 +2756,10 @@ def test_registry_generators_and_verify_grounding_remaining_branches(tmp_path: P
     snap_dir = tmp_path / "onnx_snaps"
     snap_dir.mkdir()
     (snap_dir / "onnx_ops.json").write_text("{}", encoding="utf-8")
+    (snap_dir / "onnxruntime_v1.32.0.json").write_text(
+        json.dumps({"categories": {"rt": [{"name": "InferenceSession"}]}}),
+        encoding="utf-8",
+    )
     (snap_dir / "onnx_custom.json").write_text(
         json.dumps(
             {
@@ -2817,14 +2825,32 @@ def test_generate_stablehlo_registry_remaining_branches(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert extract_stablehlo_schemas(ret_only_file)[0]["outputs"] == ["result"]
-    exh_dir = tmp_path / "shlo_exh_dir"
-    exh_dir.mkdir()
-    (exh_dir / "stablehlo_exhaustive.json").write_text("{}", encoding="utf-8")
+    exh_root = tmp_path / "shlo_root"
+    exh_dir = exh_root / "shlo_exh_dir"
+    exh_dir.mkdir(parents=True)
+    (exh_dir / "stablehlo_exhaustive.json").write_text(
+        json.dumps(
+            {
+                "categories": {
+                    "meta": "not_a_list",
+                    "operations": [{"name": "add", "operands": [{"name": "lhs"}], "returns": [{"name": "res"}]}],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert extract_stablehlo_schemas(exh_dir / "stablehlo_exhaustive.json")[0]["name"] == "add"
     with patch("scripts.generate_stablehlo_registry.get_effective_snapshot_dir", return_value=str(exh_dir)):
         assert _default_stablehlo_snapshot_path().endswith("stablehlo_exhaustive.json")
     (exh_dir / "stablehlo_exhaustive.json").unlink()
+    fw_exh_dir = exh_root / "frameworks"
+    fw_exh_dir.mkdir()
+    (fw_exh_dir / "stablehlo_exhaustive.json").write_text("{}", encoding="utf-8")
     with patch("scripts.generate_stablehlo_registry.get_effective_snapshot_dir", return_value=str(exh_dir)):
-        assert _default_stablehlo_snapshot_path().endswith("stablehlo_v1.9.0.json")
+        assert _default_stablehlo_snapshot_path().endswith(os.path.join("frameworks", "stablehlo_exhaustive.json"))
+    (fw_exh_dir / "stablehlo_exhaustive.json").unlink()
+    with patch("scripts.generate_stablehlo_registry.get_effective_snapshot_dir", return_value=str(exh_dir)):
+        assert _default_stablehlo_snapshot_path().endswith("stablehlo_v1.20.0.json")
 
 
 def test_verify_onnx_grounding_snapshot_mismatches(tmp_path: Path) -> None:
@@ -2979,6 +3005,73 @@ def test_verify_onnx_grounding_snapshot_mismatches(tmp_path: Path) -> None:
     hist_defs = extract_onnx_from_defs(target_versions={"Relu": 6, "Add": 999999})
     assert hist_defs["Relu"]["version"] == 6
     assert isinstance(hist_defs["Add"]["version"], int) and hist_defs["Add"]["version"] != 999999
+
+
+def test_verify_onnx_package_supplement_and_prefix_io(tmp_path: Path) -> None:
+    """Verify installed-wheel ONNX spec supplementation and forward-opset prefix IO checking.
+
+    Args:
+        tmp_path (Path): Pytest temporary directory fixture.
+    """
+    from ml_switcheroo_ir.schema import OpSchema
+    from scripts.verify_grounding import (
+        _compare_onnx_op_against_spec,
+        _load_installed_package_onnx_specs,
+        _supplement_onnx_defs_specs,
+    )
+
+    with patch("ml_switcheroo_ir.snapshots._resolve_package_snapshots_dir", return_value=None):
+        assert _load_installed_package_onnx_specs() == {}
+
+    empty_pkg_snaps = tmp_path / "empty_pkg_snaps"
+    empty_pkg_snaps.mkdir()
+    with patch("ml_switcheroo_ir.snapshots._resolve_package_snapshots_dir", return_value=str(empty_pkg_snaps)):
+        assert _load_installed_package_onnx_specs() == {}
+
+    pop_pkg_snaps = tmp_path / "pop_pkg_snaps"
+    pop_pkg_snaps.mkdir()
+    (pop_pkg_snaps / "onnx_v1.24.0.json").write_text(
+        json.dumps({"categories": {"ops": [{"name": "PkgNewOp"}, {"name": "Already"}]}}),
+        encoding="utf-8",
+    )
+    with (
+        patch("ml_switcheroo_ir.snapshots._resolve_package_snapshots_dir", return_value=str(pop_pkg_snaps)),
+        patch(
+            "scripts.generate_registry.extract_onnx_from_defs",
+            return_value={
+                "DefsOnlyOp": {
+                    "domain": "ai.onnx",
+                    "version": 13,
+                    "inputs": ["X"],
+                    "outputs": ["Y"],
+                    "attributes": {"alpha": {"type": "float", "required": False}},
+                }
+            },
+        ),
+    ):
+        supp = _supplement_onnx_defs_specs(
+            {"Already": {"name": "Already"}},
+            is_partial=True,
+            allow_package_supplement=True,
+        )
+        assert "PkgNewOp" in supp and "DefsOnlyOp" in supp and "Already" in supp
+
+    assert (
+        _compare_onnx_op_against_spec(
+            "LinearAttention",
+            OpSchema("LinearAttention", "ai.onnx", 29, {}, ["Q", "K", "V"], ["output", "present_state", "states"]),
+            {
+                "domain": "ai.onnx",
+                "version": 28,
+                "exact_version": False,
+                "inputs": ["Q", "K"],
+                "outputs": ["output", "present_state"],
+                "attributes": {},
+            },
+            "onnx_v1.23.2.json",
+        )
+        == []
+    )
 
 
 def test_verify_concept_map_and_translation_grounding_branches(tmp_path: Path) -> None:

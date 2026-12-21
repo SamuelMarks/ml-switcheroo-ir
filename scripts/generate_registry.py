@@ -174,6 +174,35 @@ def map_onnx_attribute_type(raw_type: str) -> str:
         return AttributeType.ANY.value
 
 
+_PROTO_FLOAT_RE: typing.Final[re.Pattern[str]] = re.compile(r"\bf:\s*(-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)")
+_PROTO_REPEATED_INTS_RE: typing.Final[re.Pattern[str]] = re.compile(r"\bints:\s*(-?\d+)")
+_PROTO_REPEATED_FLOATS_RE: typing.Final[re.Pattern[str]] = re.compile(
+    r"\bfloats:\s*(-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
+)
+_PROTO_REPEATED_STRINGS_RE: typing.Final[re.Pattern[str]] = re.compile(r'\bstrings:\s*"([^"]*)"')
+
+
+def _parse_repeated_proto_fields(raw: str) -> JsonValue:
+    """Extract repeated ``ints``, ``floats``, or ``strings`` fields from ONNX AttributeProto text.
+
+    Args:
+        raw (str): Raw protobuf text default representation.
+
+    Returns:
+        JsonValue: Parsed repeated list if present, else ``None``.
+    """
+    ints_matches = _PROTO_REPEATED_INTS_RE.findall(raw)
+    if ints_matches:
+        return [int(v) for v in ints_matches]
+    floats_matches = _PROTO_REPEATED_FLOATS_RE.findall(raw)
+    if floats_matches:
+        return [float(v) for v in floats_matches]
+    strings_matches = _PROTO_REPEATED_STRINGS_RE.findall(raw)
+    if strings_matches:
+        return list(strings_matches)
+    return None
+
+
 def _parse_proto_default_str(raw: str | None) -> JsonValue:
     """Parse an ONNX AttributeProto text representation into a JSON-compatible default value.
 
@@ -181,14 +210,17 @@ def _parse_proto_default_str(raw: str | None) -> JsonValue:
         raw (str | None): Raw protobuf text or string literal.
 
     Returns:
-        JsonValue: Extracted scalar default or None.
+        JsonValue: Extracted scalar or list default, or None.
     """
     if not raw or raw == "None":
         return None
+    repeated = _parse_repeated_proto_fields(raw)
+    if repeated is not None:
+        return repeated
     m_i = re.search(r"\bi:\s*(-?\d+)", raw)
     if m_i:
         return int(m_i.group(1))
-    m_f = re.search(r"\bf:\s*(-?[\d\.]+)", raw)
+    m_f = _PROTO_FLOAT_RE.search(raw)
     if m_f:
         return float(m_f.group(1))
     m_s = re.search(r'\bs:\s*"([^"]*)"', raw)
@@ -568,13 +600,11 @@ def extract_grounded_onnx_catalog(
         snap_root = Path(resolved_dir_str)
         if snap_root.is_dir():
             for snap_file in sorted(snap_root.glob("onnx*.json")):
-                if snap_file.name == "onnx_ops.json":
+                if snap_file.name == "onnx_ops.json" or snap_file.name.startswith("onnxruntime"):
                     continue
                 snap_ops = extract_onnx_from_snapshot_json(snap_file)
-                for op_name, op_spec in snap_ops.items():
-                    if op_name not in merged:
-                        merged[op_name] = op_spec
-    return merged
+                merged.update(snap_ops)
+    return dict(sorted(merged.items()))
 
 
 def render_registry_module() -> str:

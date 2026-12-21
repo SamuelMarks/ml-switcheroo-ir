@@ -105,7 +105,16 @@ _CANONICAL_ARRAY_API_OPS: list[OpSchema] = [
     OpSchema(name="abs", domain="array_api", inputs=["x"], outputs=["out"]),
     OpSchema(name="add", domain="array_api", inputs=["x1", "x2"], outputs=["out"]),
     OpSchema(name="matmul", domain="array_api", inputs=["x1", "x2"], outputs=["out"]),
-    OpSchema(name="mean", domain="array_api", inputs=["x"], outputs=["out"]),
+    OpSchema(
+        name="mean",
+        domain="array_api",
+        attributes=[
+            OpAttribute(name="axis", type=AttributeType.INT, required=False),
+            OpAttribute(name="keepdims", type=AttributeType.BOOL, required=False),
+        ],
+        inputs=["a"],
+        outputs=["out"],
+    ),
     OpSchema(
         name="sum",
         domain="array_api",
@@ -113,7 +122,7 @@ _CANONICAL_ARRAY_API_OPS: list[OpSchema] = [
             OpAttribute(name="axis", type=AttributeType.INT, required=False),
             OpAttribute(name="keepdims", type=AttributeType.BOOL, required=False),
         ],
-        inputs=["x"],
+        inputs=["a"],
         outputs=["out"],
     ),
 ]

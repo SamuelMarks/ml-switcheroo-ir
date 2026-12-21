@@ -221,6 +221,26 @@ def _extract_stablehlo_attributes(op_name: str, attrs_raw: JsonValue) -> list[di
     return attributes
 
 
+def _collect_raw_stablehlo_ops(data: JsonValue) -> list[Mapping[str, JsonValue]]:
+    """Extract raw StableHLO operator records from list, categories, or operations payloads.
+
+    Args:
+        data (JsonValue): Parsed JSON payload from a StableHLO snapshot file.
+
+    Returns:
+        list[Mapping[str, JsonValue]]: Raw operator record dictionaries.
+    """
+    if isinstance(data, list):
+        return [item for item in data if isinstance(item, Mapping)]
+    if not isinstance(data, dict):
+        return []
+    categories = data.get("categories")
+    if isinstance(categories, dict):
+        return [item for cat in categories.values() if isinstance(cat, list) for item in cat if isinstance(item, dict)]
+    ops_val = data.get("operations")
+    return [item for item in ops_val if isinstance(item, Mapping)] if isinstance(ops_val, list) else []
+
+
 def extract_stablehlo_schemas(
     snapshot_path: str | Path,
 ) -> list[dict[str, JsonValue]]:
@@ -235,18 +255,7 @@ def extract_stablehlo_schemas(
     with open(snapshot_path, encoding="utf-8") as f:
         data = json.load(f)
 
-    raw_ops: list[Mapping[str, JsonValue]] = []
-    if isinstance(data, list):
-        raw_ops = [item for item in data if isinstance(item, Mapping)]
-    elif isinstance(data, dict):
-        if "categories" in data and isinstance(data["categories"], dict):
-            util_list = data["categories"].get("util")
-            if isinstance(util_list, list):
-                raw_ops = [item for item in util_list if isinstance(item, Mapping)]
-        else:
-            ops_val = data.get("operations")
-            if isinstance(ops_val, list):
-                raw_ops = [item for item in ops_val if isinstance(item, Mapping)]
+    raw_ops = _collect_raw_stablehlo_ops(data)
 
     ops: list[dict[str, JsonValue]] = []
     seen: set[str] = set()
@@ -301,13 +310,16 @@ def _default_stablehlo_snapshot_path() -> str:
     """Resolve the default StableHLO snapshot manifest path (preferring exhaustive).
 
     Returns:
-        str: Path to ``stablehlo_exhaustive.json`` or ``stablehlo_v1.9.0.json``.
+        str: Path to ``stablehlo_exhaustive.json`` or ``stablehlo_v1.20.0.json``.
     """
     base_dir = get_effective_snapshot_dir()
     exhaustive = os.path.join(base_dir, "stablehlo_exhaustive.json")
     if os.path.isfile(exhaustive):
         return exhaustive
-    return os.path.join(base_dir, "stablehlo_v1.9.0.json")
+    fw_exhaustive = os.path.join(os.path.dirname(base_dir), "frameworks", "stablehlo_exhaustive.json")
+    if os.path.isfile(fw_exhaustive):
+        return fw_exhaustive
+    return os.path.join(base_dir, "stablehlo_v1.20.0.json")
 
 
 def main(snapshot_path: str | None = None, output_path: str | None = None) -> None:

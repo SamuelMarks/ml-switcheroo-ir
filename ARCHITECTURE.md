@@ -55,16 +55,23 @@ This architecture establishes a source-to-source and source-to-binary compilatio
 
 ## 2. Ecosystem Repository Taxonomy
 
-The ecosystem enforces a strictly layered, hierarchical dependency DAG. Circular dependencies are strictly forbidden, with `ml-switcheroo-ir` serving as the zero-internal-dependency **Tier 0** algebraic foundation (`pydantic` and `zstandard` only) and `ml-ecosystem-snapshots` serving as **Tier 1** (depending on the published `ml-switcheroo-ir` wheel).
+The ecosystem enforces a strictly layered, hierarchical dependency DAG. Circular dependencies are strictly forbidden:
+- **Tier 0 (`ml-switcheroo-types`)**: Zero-internal-dependency pure algebraic types, typeclasses, ADTs, Ghost Protocol schemas, `OpSchema`, and symbolic shape algebra (`pydantic` and `typing_extensions` only; zero `.json` files).
+- **Tier 1 (`ml-ecosystem-snapshots`)**: Single authoritative home of all framework/compiler/ISA JSON snapshots and `concept_map.json`, depending strictly on `ml-switcheroo-types`.
+- **Tier 2 (`ml-switcheroo-ir`)**: Logical graph IR (`LogicalGraph`, `FrozenLogicalGraph`, `ProvenGraph`), graph rewrites, and grounding engines depending cleanly on `ml-switcheroo-types` and `ml-ecosystem-snapshots` with zero tracked `.json` files.
 
 ```mermaid
 graph TD
-    subgraph Tier 0: Algebraic IR Foundation
-        IR[ml-switcheroo-ir]
+    subgraph Tier 0: Pure Algebraic Types
+        TYPES[ml-switcheroo-types]
     end
 
-    subgraph Tier 1: Ground-Truth Grounding
+    subgraph Tier 1: Ground-Truth Snapshots
         SNAPS[ml-ecosystem-snapshots]
+    end
+
+    subgraph Tier 2: Logical Graph IR
+        IR[ml-switcheroo-ir]
     end
 
     subgraph Tier 2: Tracing & AD Engine
@@ -96,7 +103,9 @@ graph TD
         ZZ[zero-zoo]
     end
 
-    SNAPS -->|Depends On Ghost & Typeclass Kernel| IR
+    SNAPS -->|Depends On Ghost & Typeclass Kernel| TYPES
+    IR -->|Depends On| TYPES
+    IR -->|Hydrates Snapshots From| SNAPS
     COMP -->|Depends On| IR
     SW -->|Depends On IR, Snapshots & Compiler| IR
     SW -->|Depends On| SNAPS
@@ -125,33 +134,35 @@ graph TD
 
 ### Acyclic Release Pipeline
 
-1. **Wave 1 (Tier 0 -- Sequential):** Release `ml-switcheroo-ir` (`v0.0.11`) with zero internal ecosystem dependencies.
-2. **Wave 2 (Tier 1 & Tier 2 -- Parallel):** Release `ml-ecosystem-snapshots` (`v0.0.9`, capturing `ir_v0.0.9.json`) and `ml-switcheroo-compiler` (`v0.0.6`) in parallel against `ml-switcheroo-ir==0.0.11`.
-3. **Wave 3 (Transpiler & Primary Frontends -- Parallel):** Release `ml-switcheroo` (`v0.0.7`) alongside `zero-jax`, `zero-pytorch`, `zero-mlx`, `zero-keras`, and `zero-pax`.
-4. **Wave 4 (Coupled Frontends & JAX Ecosystem -- Parallel):** Release `zero-tensorflow` (after `zero-keras`) and `zero-{chex,flax,grain,optax,orbax}` (after `zero-jax`).
-5. **Wave 5 (Tier 5 -- Final Integration Gate):** Certify cross-framework numerical and `ProvenGraph[FullyVerifiedPhase]` parity in `zero-zoo`.
+1. **Wave 00 (Tier 0 -- Sequential):** Release `ml-switcheroo-types` (`v0.0.2`) with zero internal ecosystem dependencies and zero `.json`/`.yaml` files.
+2. **Wave 01 (Tier 1 -- Sequential):** Release `ml-ecosystem-snapshots` (`v0.0.11`), centralizing all framework/compiler/ISA JSON snapshots, ODL YAML specs, and all 21 `catalogs/*_ops.json` manifests on top of `ml-switcheroo-types==0.0.2`.
+3. **Wave 02 (Tier 2 Graph IR -- Sequential):** Release `ml-switcheroo-ir` (`v0.0.12`) depending cleanly on `ml-switcheroo-types==0.0.2` and `ml-ecosystem-snapshots==0.0.11` with zero `.json` or data `.yaml` files.
+4. **Wave 03 & Wave 04 (Tracing Compiler & Transpiler -- Sequential):** Release `ml-switcheroo-compiler` (`v0.0.7`) and `ml-switcheroo` (`v0.0.7`).
+5. **Waves 05–10 (Frontends & Golden Verification):** Release `zero-{jax,pytorch,mlx,keras,pax}`, `zero-{tensorflow,chex,flax,grain,optax,orbax}`, and certify numerical + `ProvenGraph[FullyVerifiedPhase]` parity in `zero-zoo`.
 
 ### Component Breakdown
 
-1. **`ml-switcheroo-ir` (v0.0.11, Tier 0)**:
-   The zero-internal-dependency foundational intermediate representation and Haskell-inspired algebraic kernel (`pydantic` and `zstandard` only). Defines `LogicalNode`, `LogicalEdge`, `LogicalGraph`, deeply immutable `FrozenLogicalGraph` (`freeze_graph` / `thaw_graph`), covariant cumulative `ProvenGraph[FullyVerifiedPhase]` phantom proofs, explicit frozen typeclass witnesses (`Eq`, `Ord`, `HashableWitness`, `Semigroup`, `Monoid`, `Semiring`, `Ring`, `BoundedLattice`, `NonEmpty`, `Codec`, `Pretty`, `EndoRewrite`, `RecursiveFold`), closed ADTs (`IrDomainError`, `SymExpr`, `AttrTerm`, `Result`, `Validation[NonEmpty[E], A]`), distributed sharding & topologies (`LogicalMesh`, `PartitionSpec`, `PipelineTopologyConfig`, `WebRTCSignalingTopology`), symbolic shape algebra (`SymNode`, `SymInt`, `Polynomial`, `SymbolicSolver`, `ShapeInferenceRuleRegistry`), autodiff sentinels (`ZeroTangent`, `NoTangent`), 21 multi-dialect schema registries, proof-preserving IR graph passes (`ACYCLIC_CANONICAL_OPTIMIZE_PIPELINE`), Ghost Protocol v2 specifications, `ParameterTranslationEngine` (`PartialIso`), JSON Schema / TypeScript / Python code generation (`export.py`), and the `GroundingValidator`.
-2. **`ml-ecosystem-snapshots` (v0.0.9) / `ml-framework-snapshots` (Tier 1)**:
-   The empirical ground-truth database depending on Tier-0 `ml-switcheroo-ir`. Introspects and captures full dumps of the official module hierarchy, classes, fields, functions, function args (types, defaults), docstrings, and AST snapshots from official upstream framework releases (PyTorch, JAX, TensorFlow, Optax, Orbax, Chex, Grain, and `ml-switcheroo-ir` via `ir_v0.0.9.json`), providing the reference manifests that eliminate LLM and compiler hallucinations.
-3. **`ml-switcheroo-compiler` (Tier 2)**:
+1. **`ml-switcheroo-types` (v0.0.2, Tier 0)**:
+   The zero-internal-dependency pure algebraic kernel (`pydantic` and `typing_extensions` only; zero `.json`/`.yaml` files). Defines explicit frozen typeclass witnesses (`Eq`, `Ord`, `HashableWitness`, `Semigroup`, `Monoid`, `Semiring`, `Ring`, `BoundedLattice`, `NonEmpty`, `Codec`, `Pretty`, `EndoRewrite`, `RecursiveFold`), closed ADTs (`IrDomainError`, `SymExpr`, `AttrTerm`, `Result`, `Validation[NonEmpty[E], A]`), domain identifiers, `DType`/`Device`, `LogicalMesh`/`PartitionSpec`/pipeline & WebRTC topologies, Ghost Protocol v2 models, `OpSchema`/`SchemaRegistry`, symbolic shape algebra, and compliance/translation contracts.
+2. **`ml-ecosystem-snapshots` (v0.0.11, Tier 1)**:
+   The single authoritative ground-truth database depending strictly on Tier-0 `ml-switcheroo-types`. Centralizes all empirical framework/compiler/ISA JSON snapshots, ODL YAML catalogs, `concept_map.json`, and all 21 canonical `catalogs/*_ops.json` dialect manifests.
+3. **`ml-switcheroo-ir` (v0.0.12, Tier 2)**:
+   The zero-JSON proof-carrying computation graph intermediate representation depending on `ml-switcheroo-types` (`v0.0.2`) and `ml-ecosystem-snapshots` (`v0.0.11`). Defines `LogicalNode`, `LogicalEdge`, `LogicalGraph`, deeply immutable `FrozenLogicalGraph` (`freeze_graph` / `thaw_graph`), covariant cumulative `ProvenGraph[FullyVerifiedPhase]` phantom proofs, autodiff sentinels (`ZeroTangent`, `NoTangent`), 21 multi-dialect schema registries hydrated directly from `ml_ecosystem_snapshots.catalogs`, proof-preserving IR graph passes (`ACYCLIC_CANONICAL_OPTIMIZE_PIPELINE`), `ParameterTranslationEngine`, JSON Schema / TypeScript / Python code generation (`export.py`), and `GroundingValidator`, while preserving 100% backwards-compatible re-exports of Tier-0 symbols.
+4. **`ml-switcheroo-compiler` (Tier 2)**:
    The computational execution engine. Features:
    - **`TracerTape`**: Thread-safe AOT tracing leveraging `threading.local`.
    - **`ProxyTensor`**: Overloaded Python math dunders capturing eager operations into computational tape records.
    - **AD Engine (`compiler.grad`)**: Reverse-mode automatic differentiation, topological sorting, gradient accumulation, and exact mathematical Vector-Jacobian Products (VJPs).
    - **Optimizations**: Static Shape Inference (matching NumPy broadcast rules), Dead Code Elimination (DCE), and Common Subexpression Elimination (CSE).
-4. **`ml-switcheroo` (Transpilation Layer)**:
+5. **`ml-switcheroo` (Transpilation Layer)**:
    The source-to-source Python CST/AST transformation and framework adapter layer. Rewrites concrete framework calls into canonical IR invocations or cross-compiles between framework syntaxes.
-5. **`zero-*` Frontends (Tiers 3 & 4)**:
+6. **`zero-*` Frontends (Tiers 3 & 4)**:
    Pure-Python, minimal-dependency implementations mirroring official APIs:
    - **`zero-jax`**: Functional array operations (`jnp`, `lax`, `jit`, `grad`, `vmap`) using PyTree flattening to route state into the compiler tape.
    - **`zero-flax`**: Neural network module abstraction (`Dense`, `Conv`, `Attention`) and `nnx` state functionalization.
    - **`zero-pytorch` / `zero-keras` / `zero-tensorflow` / `zero-mlx`**: Stateful object-oriented APIs dynamically lifted to functional graphs via the compiler's `lift_state` pass.
    - **`zero-optax` / `zero-chex` / `zero-grain` / `zero-orbax`**: Optimization schedules, test assertions, deterministic data loaders, and checkpoint persistence.
-6. **`zero-zoo` (Tier 5)**:
+7. **`zero-zoo` (Tier 5)**:
    The verification proving ground. Houses identical model architectures (MLPs, ResNets, Micro-Transformers / NanoGPT) authored identically across all `zero-*` frontends. Headless CI executes deterministic training runs asserting `.allclose()` float-for-float equivalence ("Golden Seeds") across frontends and downstream compiled artifacts.
 
 ---
@@ -160,7 +171,7 @@ graph TD
 
 `ml-switcheroo-ir` acts as the strict contract between ingestion frontends and synthesis backends. It is designed around modularity, mathematical rigor, and anti-hallucination validation.
 
-All 21 dialect registries (`ai.onnx`, `stablehlo`, `mlir.*`, `ml.switcheroo.*`, framework catalogs, and GPU ISAs) and parameter concept mappings are empirically grounded against `../ml-framework-snapshots` (verified strictly via `scripts/verify_grounding.py --strict --snapshots-dir ../ml-framework-snapshots --ecosystem-snapshots-dir ../ml-ecosystem-snapshots`). Compact grounded operator schema catalogs (`src/ml_switcheroo_ir/schema/catalogs/*.json`) are bundled in wheel package data and lazily initialized under `REGISTRY_LOCK` so standalone `pip install ml-switcheroo-ir` wheels retain complete schema coverage with zero import-time disk I/O.
+All 21 dialect registries (`ai.onnx`, `stablehlo`, `mlir.*`, `ml.switcheroo.*`, framework catalogs, and GPU ISAs) and parameter concept mappings are empirically grounded against `ml-ecosystem-snapshots` (`v0.0.11`, verified strictly via `scripts/verify_grounding.py --strict`). Operator schema catalogs live exclusively inside `ml_ecosystem_snapshots.catalogs` (`*_ops.json`) and are lazily hydrated under `REGISTRY_LOCK` so `ml-switcheroo-ir` maintains **zero `.json` and zero data `.yaml` files** with zero import-time disk I/O.
 
 ```mermaid
 classDiagram
@@ -296,7 +307,7 @@ The `DType` enumeration provides complete coverage for modern deep learning comp
 
 The IR incorporates built-in, minimal-dependency schema registries across deep learning, compiler, and hardware ISA levels:
 1. **Canonical ONNX (`ai.onnx`)**:
-   Contains 259 grounded entries (221 canonical ONNX operators and 38 runtime symbols) derived and verified against the official ONNX specification and upstream snapshots, with zero hallucinated parameters or attributes. Validates required/optional attributes, type constraints, and operand arities without requiring `onnx` at runtime.
+   Contains 230 grounded entries (canonical ONNX 1.24.0 operators in `ai.onnx` and `ai.onnx.ml`) derived and verified against the official ONNX specification and upstream `ml-ecosystem-snapshots` (`v0.0.11`), with zero hallucinated parameters or attributes. Validates required/optional attributes, type constraints, and operand arities without requiring `onnx` at runtime.
 2. **Modern Custom, State, Collective & Quantization Primitives**:
    - **Modern Neural (`ml.switcheroo.custom`)**: `RMSNorm`, `RMSNormBackward`, `SwiGLU`, `RoPE`, `FlashAttention`, `PagedAttention`, `RaggedPagedAttention`, `VisionPatchEmbedding`, `LayerNorm`, `GroupNorm`, `GELU`, `EmbeddingLookup`, and `ScaledDotProductAttention`.
    - **State Mutation (`ml.switcheroo.state`)**: `ReadVariable`, `AssignVariable`, and `ScatterUpdate`.
@@ -306,7 +317,7 @@ The IR incorporates built-in, minimal-dependency schema registries across deep l
    - **Operation Definition Language (`ODL_CATALOG`, `odl`)**: Universal abstract math catalog (`add`, `subtract`, `multiply`, `divide`, `matmul`, `relu`, `gelu`, `silu`, `softmax`, `layer_norm`, `rms_norm`, `conv2d`, `scaled_dot_product_attention`) with cross-dialect mappings (`ODL_DIALECT_MAPPINGS`) and `get_abstract_op()`.
    - **PyTorch ATen (`ATEN_REGISTRY`, `aten`)**, **Python Array API (`ARRAY_API_REGISTRY`, `array_api`)**, **Chex (`CHEX_REGISTRY`, `chex`)**, **Grain (`GRAIN_REGISTRY`, `grain`)**, **Orbax (`ORBAX_REGISTRY`, `orbax` / `orbax.checkpoint`)**, and **Optax (`OPTAX_REGISTRY`, `optax`)**.
 4. **Compiler Dialects**:
-   - **`stablehlo`**: 121 canonical compiler operations (`dot_general`, `convolution`, `reduce`, `while`, `gather`, `scatter`, `custom_call`) with structured attribute schemas (`DotDimensionNumbersAttr`, `ConvDimensionNumbersAttr`, `GatherDimensionNumbersAttr`, `ScatterDimensionNumbersAttr`, `ComparisonDirectionAttr`, `PrecisionAttr`).
+   - **`stablehlo`**: 118 canonical StableHLO 1.20.0 compiler operations (`dot_general`, `convolution`, `reduce`, `while`, `gather`, `scatter`, `custom_call`) with structured attribute schemas (`DotDimensionNumbersAttr`, `ConvDimensionNumbersAttr`, `GatherDimensionNumbersAttr`, `ScatterDimensionNumbersAttr`, `ComparisonDirectionAttr`, `PrecisionAttr`).
    - **Core MLIR**: Dialect validation for `arith`, `math`, `tensor`, `linalg`, `scf`, and `func`, verifying operand arities and structural separation between SSA operands and buildable attributes (e.g. `staticSizes` and `dynamicSizes` on `tensor.empty`).
 5. **GPU Accelerator ISAs & Shader Dialects**:
    - **WebGPU WGSL (`webgpu_wgsl` / `wgsl`)**: Validates `@workgroup_size` dimension limits (1–3 positive integers), address space qualifiers (`storage, read`, `storage, read_write`, `uniform`, `workgroup`), uniform buffer 16-byte struct alignment and array stride constraints, compute builtins, and mutation tracking.
@@ -355,7 +366,7 @@ The repository exposes a complete CLI (`ml-switcheroo-ir` / `python -m ml_switch
 - `dump-snapshot`: Dump public package symbols, methods, and all 21 operator registries to a GhostRef v2 `SnapshotEnvelope` JSON file.
 - `export-schema`: Export Draft 2020-12 JSON schemas and TypeScript definitions.
 
-### 3.10. Algebraic Typeclass Witnesses, Closed ADTs & Cumulative Proof-Carrying IR (`v0.0.11`)
+### 3.10. Algebraic Typeclass Witnesses, Closed ADTs & Cumulative Proof-Carrying IR (`v0.0.12`)
 
 To guarantee total, sound static typing (`mypy --strict`, zero `Any`, zero `cast`, zero reflection) across compiler passes and serialization boundaries, `ml-switcheroo-ir` layers an explicit GHC Core-style typeclass witness architecture:
 - **Tier-1 Structural Interoperability Protocols (`ml_switcheroo_ir.protocols`) & Aliases**: Nine `@typing.runtime_checkable` `Protocol` classes (`DTypeLikeProtocol`, `DeviceLikeProtocol`, `SymbolicNodeProtocol`, `SymbolicIntWrapperProtocol` / `SymbolicDimProtocol`, `CustomRuleHandleProtocol`, `LoopOptionsProtocol`, `MeshLikeProtocol`, `ArrayBufferProtocol`, `SubgraphLikeProtocol`) allow downstream compiler and framework objects to flow into `LogicalGraph` (`annotations`, `metadata`, `sorted_nodes`, `mesh`, `loop_options` — aliased as `IRGraph`) and `LogicalNode` (`strides`, `device`, `sharding`, `dtype` — aliased as `IRNode`) with zero upward imports and strict `extra="forbid"` validation.

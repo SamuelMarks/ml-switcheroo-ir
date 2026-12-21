@@ -7,97 +7,34 @@ import json
 import logging
 import os
 import typing
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
 
-import pydantic
-import typing_extensions
+from ml_switcheroo_types.diagnostics import (
+    TRANSLATION_MAP_EQ,
+    MergedQKVWeightDescriptor,
+    NestedTensorSequence,
+    OperationTranslationSpec,
+    PartialIso,
+    PermutedWeightDescriptor,
+    RoleFrameworkMap,
+    SplitQKVSliceDescriptor,
+    TensorLike,
+    TranslationIsoError,
+    TranslationMap,
+)
+from ml_switcheroo_types.protocols import (
+    PermutableTensorProtocol,
+    SplittableTensorProtocol,
+    TensorLikeProtocol,
+    TransposableTensorProtocol,
+)
 
 from ml_switcheroo_ir.schema.ghost import StandardMap
 from ml_switcheroo_ir.snapshots import get_effective_snapshot_dir
-from ml_switcheroo_ir.typeclasses.outcome import Err, Ok, Result, and_then, map_err
+from ml_switcheroo_ir.typeclasses.outcome import Err, Ok, Result
 from ml_switcheroo_ir.types import AttributeValue, JsonValue
 
 _logger = logging.getLogger(__name__)
-
-_IsoA = typing_extensions.TypeVar("_IsoA")
-_IsoB = typing_extensions.TypeVar("_IsoB")
-_IsoC = typing_extensions.TypeVar("_IsoC")
-
-
-@dataclass(frozen=True)
-class TranslationIsoError:
-    """Structured parameter/layout/weight partial-isomorphism failure variant of ``IrDomainError``.
-
-    Attributes:
-        op_name (str): Canonical or dialect operator identifier.
-        direction (typing.Literal["forward", "backward"]): Morphism direction where failure occurred.
-        parameter (str | None): Specific parameter/layout/axis name when applicable, else ``None``.
-        reason (str): Detailed failure diagnostic message.
-    """
-
-    op_name: str
-    direction: typing.Literal["forward", "backward"]
-    parameter: str | None
-    reason: str
-
-
-_IsoE = typing_extensions.TypeVar("_IsoE", default=TranslationIsoError)
-_IsoE2 = typing_extensions.TypeVar("_IsoE2")
-
-RoleFrameworkMap: typing_extensions.TypeAlias = dict[str, list[str]]
-
-
-@dataclass(frozen=True)
-class PartialIso(typing_extensions.Generic[_IsoA, _IsoB, _IsoE]):
-    """Bidirectional partial isomorphism witness between representations ``_IsoA`` and ``_IsoB``.
-
-    Defaults its error channel ``_IsoE`` to ``TranslationIsoError`` while remaining parametric
-    for custom domain error types via ``PartialIso[A, B, E]``.
-
-    Attributes:
-        forward (Callable[[_IsoA], Result[_IsoE, _IsoB]]): Fallible forward morphism ``_IsoA -> Result[_IsoE, _IsoB]``.
-        backward (Callable[[_IsoB], Result[_IsoE, _IsoA]]): Fallible inverse morphism ``_IsoB -> Result[_IsoE, _IsoA]``.
-    """
-
-    forward: Callable[[_IsoA], Result[_IsoE, _IsoB]]
-    backward: Callable[[_IsoB], Result[_IsoE, _IsoA]]
-
-    def inverse(self) -> PartialIso[_IsoB, _IsoA, _IsoE]:
-        """Swap ``forward`` and ``backward`` to obtain the inverse ``PartialIso[_IsoB, _IsoA, _IsoE]``.
-
-        Returns:
-            PartialIso[_IsoB, _IsoA, _IsoE]: Inverted partial isomorphism witness.
-        """
-        return PartialIso(forward=self.backward, backward=self.forward)
-
-    def compose(self, other: PartialIso[_IsoB, _IsoC, _IsoE]) -> PartialIso[_IsoA, _IsoC, _IsoE]:
-        """Sequentially compose ``self`` (``_IsoA <-> _IsoB``) with ``other`` (``_IsoB <-> _IsoC``).
-
-        Args:
-            other (PartialIso[_IsoB, _IsoC, _IsoE]): Downstream partial isomorphism sharing error type ``_IsoE``.
-
-        Returns:
-            PartialIso[_IsoA, _IsoC, _IsoE]: Composed end-to-end partial isomorphism.
-        """
-        return PartialIso(
-            forward=lambda a: and_then(self.forward(a), other.forward),
-            backward=lambda c: and_then(other.backward(c), self.backward),
-        )
-
-    def map_error(self, fn: Callable[[_IsoE], _IsoE2]) -> PartialIso[_IsoA, _IsoB, _IsoE2]:
-        """Map the failure channel ``_IsoE -> _IsoE2`` across both directions functorially.
-
-        Args:
-            fn (Callable[[_IsoE], _IsoE2]): Error transformation morphism.
-
-        Returns:
-            PartialIso[_IsoA, _IsoB, _IsoE2]: Partial isomorphism with mapped error channel.
-        """
-        return PartialIso(
-            forward=lambda a: map_err(self.forward(a), fn),
-            backward=lambda b: map_err(self.backward(b), fn),
-        )
 
 
 def _is_4d_nested_sequence(
@@ -122,299 +59,6 @@ def _is_4d_nested_sequence(
     )
 
 
-class OperationTranslationSpec(pydantic.BaseModel):
-    """Pydantic model for operation parameter role translations across frameworks.
-
-    Attributes:
-        roles (dict[str, RoleFrameworkMap]): Mapping of semantic role names to framework parameter lists.
-        defaults (dict[str, dict[str, JsonValue]] | None): Optional default parameter values per framework.
-        metadata (dict[str, JsonValue] | None): Optional extra snapshot metadata keys normalized under strict mode.
-    """
-
-    model_config = pydantic.ConfigDict(extra="forbid")
-
-    roles: dict[str, RoleFrameworkMap] = pydantic.Field(default_factory=dict)
-    defaults: dict[str, dict[str, JsonValue]] | None = None
-    metadata: dict[str, JsonValue] | None = None
-
-    @pydantic.model_validator(mode="before")
-    @classmethod
-    def _collect_extra_metadata(
-        cls,
-        raw: OperationTranslationSpec | Mapping[str, JsonValue],
-    ) -> OperationTranslationSpec | dict[str, JsonValue]:
-        """Fold any non-standard snapshot keys into ``metadata`` so ``extra='forbid'`` remains sound.
-
-        Args:
-            raw (OperationTranslationSpec | Mapping[str, JsonValue]): Candidate spec or mapping.
-
-        Returns:
-            OperationTranslationSpec | dict[str, JsonValue]: Normalized mapping with strict fields only.
-        """
-        if isinstance(raw, OperationTranslationSpec) or not isinstance(raw, Mapping):
-            return raw
-        known = {"roles", "defaults", "metadata"}
-        extras = {k: v for k, v in raw.items() if k not in known}
-        if not extras:
-            return dict(raw)
-        merged_meta: dict[str, JsonValue] = {}
-        existing_meta = raw.get("metadata")
-        if isinstance(existing_meta, Mapping):
-            merged_meta.update(existing_meta)
-        merged_meta.update(extras)
-        out = {k: v for k, v in raw.items() if k in known}
-        out["metadata"] = merged_meta
-        return out
-
-
-class TranslationMap(pydantic.BaseModel):
-    """Pydantic model wrapping a mapping of operation names to OperationTranslationSpec.
-
-    Attributes:
-        operations (dict[str, OperationTranslationSpec]): Operation translation specifications.
-    """
-
-    model_config = pydantic.ConfigDict(extra="forbid")
-
-    operations: dict[str, OperationTranslationSpec] = pydantic.Field(default_factory=dict)
-
-    @pydantic.model_validator(mode="before")
-    @classmethod
-    def _coerce_mapping(
-        cls,
-        data: Mapping[str, OperationTranslationSpec | Mapping[str, JsonValue]],
-    ) -> dict[str, dict[str, OperationTranslationSpec | Mapping[str, JsonValue]]]:
-        """Coerce raw dictionary of operation specs into the 'operations' field.
-
-        Args:
-            data (Mapping[str, OperationTranslationSpec | Mapping[str, JsonValue]]):
-                Input mapping.
-
-        Returns:
-            dict[str, dict[str, OperationTranslationSpec | Mapping[str, JsonValue]]]:
-                Normalized dictionary for Pydantic validation.
-        """
-        return {"operations": dict(data)}
-
-    def __getitem__(self, key: str) -> OperationTranslationSpec:
-        """Retrieve operation translation spec by operation name.
-
-        Args:
-            key (str): Operation name.
-
-        Returns:
-            OperationTranslationSpec: Spec for the operation.
-        """
-        return self.operations[key]
-
-    def __setitem__(
-        self,
-        key: str,
-        value: Mapping[str, dict[str, RoleFrameworkMap]],
-    ) -> None:
-        """Set operation translation spec by operation name.
-
-        Args:
-            key (str): Operation name.
-            value (Mapping[str, dict[str, RoleFrameworkMap]]): Spec dict.
-        """
-        self.operations[key] = OperationTranslationSpec.model_validate(value)
-
-    def __contains__(self, key: str) -> bool:
-        """Check whether an operation exists in the translation map.
-
-        Args:
-            key (str): Operation name.
-
-        Returns:
-            bool: True if operation is present.
-        """
-        return key in self.operations
-
-    def __bool__(self) -> bool:
-        """Return True if at least one operation is defined.
-
-        Returns:
-            bool: True if non-empty.
-        """
-        return bool(self.operations)
-
-    def __eq__(
-        self,
-        other: object,
-    ) -> bool:
-        """Compare equality against another TranslationMap or dict.
-
-        Args:
-            other (object): Other value to compare.
-
-        Returns:
-            bool: True if equivalent.
-        """
-        return isinstance(other, Mapping) and {
-            k: v.model_dump(exclude_none=True) for k, v in self.operations.items()
-        } == dict(other)
-
-    def values(self) -> Iterable[OperationTranslationSpec]:
-        """Return operation translation specs.
-
-        Returns:
-            Iterable[OperationTranslationSpec]: Values view.
-        """
-        return self.operations.values()
-
-    def clear(self) -> None:
-        """Clear all operation translation entries."""
-        self.operations.clear()
-
-    def update(
-        self,
-        other: Mapping[str, Mapping[str, dict[str, RoleFrameworkMap]]],
-    ) -> None:
-        """Update operations from another mapping.
-
-        Args:
-            other (Mapping[str, Mapping[str, dict[str, RoleFrameworkMap]]]):
-                Source mapping to merge.
-        """
-        for k, v in other.items():
-            self[k] = v
-
-
-@typing.runtime_checkable
-class TensorLikeProtocol(typing.Protocol):
-    """Structural protocol for tensor-like objects supporting layout and shape permutations.
-
-    Attributes:
-        shape (Sequence[int]): Tensor dimensions.
-    """
-
-    shape: Sequence[int]
-
-    def transpose(self, *axes: int | tuple[int, ...]) -> TensorLikeProtocol:
-        """Return tensor with permuted dimensions.
-
-        Args:
-            *axes (int | tuple[int, ...]): Target axis permutation.
-
-        Returns:
-            TensorLikeProtocol: Transposed tensor-like object.
-        """
-
-    def reshape(self, *shape: int | tuple[int, ...]) -> TensorLikeProtocol:
-        """Return tensor reshaped to target dimensions.
-
-        Args:
-            *shape (int | tuple[int, ...]): Target dimensions.
-
-        Returns:
-            TensorLikeProtocol: Reshaped tensor-like object.
-        """
-
-
-@typing.runtime_checkable
-class TransposableTensorProtocol(typing.Protocol):
-    """Structural protocol for tensor-like objects providing .transpose()."""
-
-    def transpose(self, perm: tuple[int, ...]) -> TransposableTensorProtocol | tuple[str, tuple[int, ...]] | JsonValue:
-        """Return tensor with transposed dimensions.
-
-        Args:
-            perm (tuple[int, ...]): Target axis permutation.
-
-        Returns:
-            TransposableTensorProtocol | tuple[str, tuple[int, ...]] | JsonValue: Transposed tensor-like object.
-        """
-
-
-@typing.runtime_checkable
-class PermutableTensorProtocol(typing.Protocol):
-    """Structural protocol for PyTorch-like tensors providing .permute()."""
-
-    def permute(self, perm: tuple[int, ...]) -> PermutableTensorProtocol | tuple[str, tuple[int, ...]] | JsonValue:
-        """Return tensor with permuted dimensions.
-
-        Args:
-            perm (tuple[int, ...]): Target dimension order.
-
-        Returns:
-            PermutableTensorProtocol | tuple[str, tuple[int, ...]] | JsonValue: Permuted tensor-like object.
-        """
-
-
-@typing.runtime_checkable
-class SplittableTensorProtocol(typing.Protocol):
-    """Structural protocol for tensor-like objects providing .split()."""
-
-    def split(self, split_size: int, dim: int = 0) -> Sequence[SplittableTensorProtocol | JsonValue]:
-        """Split tensor into chunks along a dimension.
-
-        Args:
-            split_size (int): Size of each chunk.
-            dim (int): Dimension along which to split.
-
-        Returns:
-            Sequence[SplittableTensorProtocol | JsonValue]: Sequence of split tensor chunks.
-        """
-
-
-NestedTensorSequence: typing_extensions.TypeAlias = Sequence[
-    typing.Union[int, float, bool, str, "NestedTensorSequence"]
-]
-TensorLike: typing_extensions.TypeAlias = typing.Union[
-    TensorLikeProtocol,
-    TransposableTensorProtocol,
-    PermutableTensorProtocol,
-    SplittableTensorProtocol,
-    list[list[list[list[JsonValue]]]],
-    Sequence[Sequence[JsonValue]],
-    NestedTensorSequence,
-    Sequence[JsonValue],
-    Sequence["TensorLike"],
-    Mapping[str, JsonValue],
-    tuple[str, tuple[int, ...]],
-    JsonValue,
-]
-
-
-class PermutedWeightDescriptor(typing.NamedTuple):
-    """Typed tuple descriptor for a symbolic weight permutation ``(weights, perm)``.
-
-    Attributes:
-        weights (TensorLike): Symbolic or raw weight reference.
-        permutation (tuple[int, ...]): Target axis permutation.
-    """
-
-    weights: TensorLike
-    permutation: tuple[int, ...]
-
-
-class SplitQKVSliceDescriptor(typing.NamedTuple):
-    """Typed tuple descriptor for a single symbolic Q, K, or V projection slice ``(role, qkv_weight)``.
-
-    Attributes:
-        role (str): Projection component role ('q', 'k', or 'v').
-        qkv_weight (TensorLike): Combined QKV weight reference.
-    """
-
-    role: str
-    qkv_weight: TensorLike
-
-
-class MergedQKVWeightDescriptor(typing.NamedTuple):
-    """Typed tuple descriptor for a merged QKV weight ``('qkv', (q, k, v), concat_dim)``.
-
-    Attributes:
-        tag (str): Descriptor tag ('qkv').
-        weights (tuple[TensorLike, TensorLike, TensorLike]): Tuple of (q_weight, k_weight, v_weight).
-        concat_dim (int): Concatenation dimension index.
-    """
-
-    tag: str
-    weights: tuple[TensorLike, TensorLike, TensorLike]
-    concat_dim: int
-
-
 __all__ = [
     "MergedQKVWeightDescriptor",
     "NestedTensorSequence",
@@ -426,6 +70,7 @@ __all__ = [
     "RoleFrameworkMap",
     "SplitQKVSliceDescriptor",
     "SplittableTensorProtocol",
+    "TRANSLATION_MAP_EQ",
     "TensorLike",
     "TensorLikeProtocol",
     "TranslationIsoError",
@@ -856,7 +501,7 @@ class ParameterTranslationEngine:
         """Merge canonical fallback translations into self.translations without overwriting."""
         for op, op_dict in _CANONICAL_FALLBACK_TRANSLATIONS.items():
             if op not in self.translations:
-                self.translations[op] = copy.deepcopy(op_dict)
+                self.translations[op] = OperationTranslationSpec(roles=copy.deepcopy(op_dict.get("roles", {})))
                 continue
             roles = self.translations[op].roles
             for r_name, r_map in op_dict.get("roles", {}).items():

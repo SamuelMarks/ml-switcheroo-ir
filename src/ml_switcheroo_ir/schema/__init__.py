@@ -6,6 +6,8 @@ from collections.abc import Mapping, Sequence
 
 from ml_switcheroo_ir.identifiers import DialectDomain
 from ml_switcheroo_ir.schema.base import (
+    OP_SCHEMA_EQ,
+    OP_SCHEMA_MERGE_SEMIGROUP,
     REGISTRY_LOCK,
     AttributeType,
     DialectCatalogWitness,
@@ -91,7 +93,7 @@ from ml_switcheroo_ir.schema.sass_registry import (
     SASS_PIPELINE_LATENCIES,
     SASS_REGISTRY,
 )
-from ml_switcheroo_ir.schema.stablehlo import STABLEHLO_REGISTRY
+from ml_switcheroo_ir.schema.stablehlo import STABLEHLO_REGISTRY, parse_stablehlo_exhaustive_operations
 
 
 def _make_catalog_witness(
@@ -121,7 +123,7 @@ def _make_catalog_witness(
 
 
 ALL_DIALECT_CATALOG_WITNESSES: tuple[DialectCatalogWitness[OpSchema], ...] = (
-    _make_catalog_witness("ONNX_REGISTRY", ("", "onnx", "ai.onnx"), ONNX_REGISTRY, "onnx*.json"),
+    _make_catalog_witness("ONNX_REGISTRY", ("", "onnx", "ai.onnx"), ONNX_REGISTRY, "onnx_*.json"),
     _make_catalog_witness("STABLEHLO_REGISTRY", ("stablehlo",), STABLEHLO_REGISTRY, "stablehlo*.json"),
     _make_catalog_witness(
         "MLIR_REGISTRY",
@@ -180,6 +182,8 @@ __all__ = [
     "ODL_DIALECT_MAPPINGS",
     "ONNX_REGISTRY",
     "OPTAX_REGISTRY",
+    "OP_SCHEMA_EQ",
+    "OP_SCHEMA_MERGE_SEMIGROUP",
     "ORBAX_REGISTRY",
     "PTX_REGISTRY",
     "QUANTIZATION_OPS_REGISTRY",
@@ -228,6 +232,7 @@ __all__ = [
     "is_structural_boundary_op",
     "normalize_attribute_type",
     "override_registry",
+    "parse_stablehlo_exhaustive_operations",
     "resolve_canonical_op_domain",
     "resolve_mlir_op_schema",
 ]

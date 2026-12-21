@@ -833,6 +833,10 @@ def test_resolve_canonical_op_domain_exhaustiveness() -> None:
         ("RmsNorm", "ml.switcheroo.custom", "RMSNorm"),
         ("Gelu", "ai.onnx", "Gelu"),
         ("gelu", "ml.switcheroo.custom", "GELU"),
+        ("SwiGLU", "ai.onnx", "SwiGLU"),
+        ("GeGLU", "ai.onnx", "GeGLU"),
+        ("swiglu", "ml.switcheroo.custom", "SwiGLU"),
+        ("geglu", "ml.switcheroo.custom", "GeGLU"),
         ("conv_general_dilated", "ml.switcheroo.custom", "ConvGeneralDilated"),
         ("ml.switcheroo.custom::FullLike", "ml.switcheroo.custom", "FullLike"),
         ("Assign", "ml.switcheroo.state", "Assign"),
@@ -1242,3 +1246,243 @@ def test_snapshot_metadata_and_registry_generator_edge_branches(tmp_path: Path) 
     )
     merged = extract_grounded_onnx_catalog(onnx_dir)
     assert "Add" in merged
+
+
+def test_ecosystem_snapshots_v010_onnx_array_api_and_shapes() -> None:
+    """Verify ONNX 1.24.0 protobuf defaults, Array API 2025.12 schemas, and ONNX 1.24.0 shape/dtype rules."""
+    from ml_switcheroo_ir.schema import ARRAY_API_REGISTRY, ONNX_REGISTRY, STABLEHLO_REGISTRY
+    from ml_switcheroo_ir.schema.onnx_registry import _parse_onnx_proto_default
+    from ml_switcheroo_ir.validation.core import KNOWN_SYNONYMS
+
+    assert len(ONNX_REGISTRY) == 230
+    assert len(STABLEHLO_REGISTRY) == 118
+    assert "InferenceSession" not in ONNX_REGISTRY
+    assert ONNX_REGISTRY["BatchNormalization"].attributes["epsilon"].default == 1e-05
+    assert ONNX_REGISTRY["MeanVarianceNormalization"].attributes["axes"].default == [0, 2, 3]
+    assert ONNX_REGISTRY["RNN"].attributes["activations"].default == ["Tanh", "Tanh"]
+
+    assert _parse_onnx_proto_default(42) == 42
+    assert _parse_onnx_proto_default("i: -3") == -3
+    assert _parse_onnx_proto_default("f: 1e-05") == 1e-05
+    assert _parse_onnx_proto_default('s: "SAME_UPPER"') == "SAME_UPPER"
+    assert _parse_onnx_proto_default("ints: 0\nints: 2\nints: 3") == [0, 2, 3]
+    assert _parse_onnx_proto_default("floats: 0.5\nfloats: 1e-05") == [0.5, 1e-05]
+    assert _parse_onnx_proto_default('strings: "Tanh"\nstrings: "Relu"') == ["Tanh", "Relu"]
+    assert _parse_onnx_proto_default("raw_literal") == "raw_literal"
+
+    assert ARRAY_API_REGISTRY["mean"].inputs == ["a"]
+    assert ARRAY_API_REGISTRY["sum"].inputs == ["a"]
+    assert ("axis" in ARRAY_API_REGISTRY["mean"].attributes) and ("keepdims" in ARRAY_API_REGISTRY["mean"].attributes)
+    assert KNOWN_SYNONYMS[("jax", "scaled_dot_product_attention")] == "jax.nn.dot_product_attention"
+
+    for unary_op in ("Expm1", "Log1p", "LogCumSumExp", "CumProd", "Celu", "Erf"):
+        assert infer_op_output_shape(unary_op, [(4, 8)]) == (4, 8)
+        assert infer_op_output_dtype(unary_op, [DType.float16]) == DType.float16
+
+    assert infer_op_output_shape("BitCast", [(2, 4)], {"to": "uint32"}) == (2, 4)
+    assert infer_op_output_dtype("BitCast", [DType.float32], {"to": "uint32"}) == DType.uint32
+    assert infer_op_output_shape("Attention", [(2, 8, 16, 64), (2, 4, 16, 64), (2, 4, 16, 64)]) == (2, 8, 16, 64)
+
+
+def test_tier0_types_identity_and_cross_repo_ground_proven_graph() -> None:
+    """Verify cross-repo type identity with ml_switcheroo_types and ProvenGraph.as_grounded() interoperability."""
+    import ml_switcheroo_types as sw_types
+    from ml_ecosystem_snapshots.grounding import ground_proven_graph
+    from ml_ecosystem_snapshots.proofs import prove_envelope_valid, upgrade_to_hydrated
+
+    import ml_switcheroo_ir as sw_ir
+    from ml_switcheroo_ir import LogicalEdge, LogicalGraph, LogicalNode, Ok, Valid, prove_acyclic_sorted
+    from ml_switcheroo_ir.schema import GhostRef, OpSchema
+
+    assert sw_ir.DType is sw_types.DType
+    assert sw_ir.TensorShape is sw_types.TensorShape
+    assert sw_ir.TensorSpec is sw_types.TensorSpec
+    assert GhostRef is sw_types.GhostRef
+    assert OpSchema is sw_types.OpSchema
+    assert sw_ir.Ok is sw_types.Ok
+    assert sw_ir.GroundingReport is sw_types.GroundingReport
+
+    env = sw_types.SnapshotEnvelope(
+        target="onnx",
+        version="1.24.0",
+        categories={
+            "operations": [
+                sw_types.ExtendedGhostRef(
+                    name="Relu",
+                    api_path="onnx.Relu",
+                    kind="function",
+                    params=[sw_types.ExtendedGhostParam(name="X", kind=sw_types.ParameterKind.POSITIONAL_ONLY)],
+                )
+            ]
+        },
+    )
+    env_ok = prove_envelope_valid(env)
+    assert isinstance(env_ok, Valid)
+    hyd_ok = upgrade_to_hydrated(env_ok.value)
+    assert isinstance(hyd_ok, Valid)
+
+    g = LogicalGraph(
+        name="relu_g",
+        nodes=[LogicalNode(id="x", op_type="Input"), LogicalNode(id="r", op_type="Relu", domain="ai.onnx")],
+        edges=[LogicalEdge(source="x", target="r")],
+    )
+    pg_ok = prove_acyclic_sorted(g)
+    assert isinstance(pg_ok, Ok)
+    grounded = pg_ok.value.as_grounded()
+    assert grounded.ordered_node_ids == pg_ok.value.ordered_node_ids
+    grounded_res = ground_proven_graph(pg_ok.value, hyd_ok.value)
+    assert isinstance(grounded_res, Valid)
+
+
+def test_zero_json_snapshot_catalog_branches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cover all branches in schema/base.py and schema/catalogs.
+
+    Args:
+        tmp_path (Path): Pytest temporary directory fixture.
+        monkeypatch (pytest.MonkeyPatch): Pytest monkeypatch fixture.
+    """
+    import json
+    from unittest import mock
+
+    from ml_switcheroo_ir.schema import get_catalog_path
+    from ml_switcheroo_ir.schema.base import (
+        AttributeType,
+        _convert_onnx_snapshot_to_catalog_dict,
+        _convert_single_onnx_snapshot_item,
+        _extract_named_port_list,
+        _map_onnx_snapshot_attr_type,
+        _parse_onnx_snapshot_default,
+        _parse_repeated_onnx_proto_default,
+        _parse_scalar_onnx_proto_default,
+        load_bundled_catalog_json,
+        load_op_schema_catalog,
+    )
+
+    assert _map_onnx_snapshot_attr_type("List[int]") == AttributeType.LIST_INT.value
+    assert _map_onnx_snapshot_attr_type("totally_unknown_attr_type") == AttributeType.ANY.value
+    assert _parse_repeated_onnx_proto_default("floats: 1.5\nfloats: 2.5") == [1.5, 2.5]
+    assert _parse_scalar_onnx_proto_default("[1, 2]") == [1, 2]
+    assert _parse_scalar_onnx_proto_default("(1, 2)") == "(1, 2)"
+    assert _parse_scalar_onnx_proto_default("object()") == "object()"
+    assert _parse_scalar_onnx_proto_default("unclosed(") == "unclosed("
+    assert _parse_onnx_snapshot_default(99) == 99
+    assert _parse_onnx_snapshot_default("") is None
+    assert _extract_named_port_list("not_a_list") == []
+    assert (
+        _convert_single_onnx_snapshot_item(
+            {
+                "domain_metadata": {"domain": "", "upstream_version": "non_digit"},
+                "attributes": {"a": "not_a_dict", "b": {"type": "int", "default": "i: 3"}},
+            }
+        )["version"]
+        == 1
+    )
+    assert _convert_single_onnx_snapshot_item({"domain_metadata": "none", "attributes": "none"})["domain"] == "ai.onnx"
+    assert _convert_onnx_snapshot_to_catalog_dict({"categories": "bad"}) == {}
+    edge_cat = _convert_onnx_snapshot_to_catalog_dict(
+        {"categories": {"bad_seq": "str", "ops": ["not_map", {"name": ""}, {"name": "OkOp"}]}}
+    )
+    assert "OkOp" in edge_cat
+
+    fake_pkg = tmp_path / "fake_eco_pkg"
+    (fake_pkg / "snapshots").mkdir(parents=True)
+    (fake_pkg / "frameworks").mkdir(parents=True)
+    with mock.patch("importlib.resources.files", return_value=fake_pkg):
+        assert load_bundled_catalog_json("onnx_ops.json") is None
+        assert load_bundled_catalog_json("custom_direct.json") is None
+        (fake_pkg / "snapshots" / "custom_direct.json").write_text(
+            json.dumps({"ops": [{"name": "DirectBundledOp"}]}),
+            encoding="utf-8",
+        )
+        assert load_bundled_catalog_json("custom_direct.json") is not None
+        with mock.patch("ml_switcheroo_ir.schema.base.find_schema_file", return_value=None):
+            loaded_direct = load_op_schema_catalog("custom_direct.json", "ai.custom")
+            assert "DirectBundledOp" in loaded_direct
+
+    assert get_catalog_path("concept_map.json").is_file()
+    assert get_catalog_path("custom_ops.json").name == "custom_ops.json"
+    assert get_catalog_path("stablehlo_ops.json").name == "stablehlo_ops.json"
+    assert not get_catalog_path("nonexistent_ops.json").is_file()
+    assert not get_catalog_path("nonexistent.json").is_file()
+    (fake_pkg / "frameworks" / "stablehlo_exhaustive.json").write_text("{}", encoding="utf-8")
+    (fake_pkg / "snapshots" / "onnxruntime_v1.20.0.json").write_text("{}", encoding="utf-8")
+    (fake_pkg / "snapshots" / "onnx_v1.24.0.json").write_text("{}", encoding="utf-8")
+    with monkeypatch.context() as mp:
+        mp.setattr("ml_switcheroo_ir.schema.catalogs.get_effective_snapshot_dir", lambda: str(fake_pkg / "snapshots"))
+        assert not get_catalog_path("custom_ops.json").is_file()
+        assert get_catalog_path("stablehlo_ops.json").name == "stablehlo_exhaustive.json"
+        assert get_catalog_path("onnx_ops.json").name == "onnx_v1.24.0.json"
+
+
+def test_zero_json_ast_resolver_and_onnx_supplement_branches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cover custom_ops overrides, cli.py/verify_grounding.py AST locators, and supplemented ONNX ops.
+
+    Args:
+        tmp_path (Path): Pytest temporary directory fixture.
+        monkeypatch (pytest.MonkeyPatch): Pytest monkeypatch fixture.
+    """
+    import importlib.util
+    import json
+    from unittest import mock
+
+    from ml_switcheroo_ir.cli import _locate_cli_package_root, _resolve_package_symbol_ast
+    from ml_switcheroo_ir.schema import ONNX_REGISTRY, OpSchema, custom_ops, override_registry
+    from scripts.verify_grounding import (
+        _locate_package_module_file,
+        _resolve_package_src_root,
+        verify_onnx_grounding,
+    )
+
+    ov_json = tmp_path / "ov_ops.json"
+    ov_json.write_text(json.dumps({"ops": [{"name": "OvOp"}]}), encoding="utf-8")
+    with override_registry(custom_ops.COLLECTIVE_OPS_REGISTRY, clear=True):
+        custom_ops._load_collective_schemas(json_path=ov_json)
+        assert "OvOp" in custom_ops.COLLECTIVE_OPS_REGISTRY
+    with override_registry(custom_ops.QUANTIZATION_OPS_REGISTRY, clear=True):
+        custom_ops._load_quantization_schemas(json_path=ov_json)
+        assert "OvOp" in custom_ops.QUANTIZATION_OPS_REGISTRY
+    with override_registry(custom_ops.CUSTOM_OPS_REGISTRY, clear=True):
+        custom_ops._load_custom_schemas(json_path=ov_json)
+        assert "OvOp" in custom_ops.CUSTOM_OPS_REGISTRY
+
+    assert _locate_cli_package_root("unknown_pkg") is None
+    assert _resolve_package_symbol_ast("unknown_pkg.mod", "Sym") is None
+    assert _resolve_package_symbol_ast("ml_switcheroo_types.types", "TensorSpec") is not None
+    assert _resolve_package_src_root("unknown_pkg") is None
+    assert _locate_package_module_file("unknown_pkg.mod") is None
+    with monkeypatch.context() as mp:
+        mp.setattr(importlib.util, "find_spec", lambda _name: None)
+        assert _locate_cli_package_root("ml_switcheroo_types") is None
+        assert _resolve_package_src_root("ml_switcheroo_types") is None
+
+    partial_dir = tmp_path / "ml-ecosystem-snapshots" / "snapshots"
+    partial_dir.mkdir(parents=True)
+    partial_payload = {
+        "categories": {
+            "ops": [
+                {
+                    "name": "Add",
+                    "operands": [{"name": "A"}, {"name": "B"}],
+                    "returns": [{"name": "C"}],
+                }
+            ]
+        }
+    }
+    (partial_dir / "onnx_v1.0.json").write_text(json.dumps(partial_payload), encoding="utf-8")
+    override_ops = {
+        "Add": OpSchema("Add", "ai.onnx", inputs=["A", "B"], outputs=["C"]),
+        "Relu": OpSchema("Relu", "ai.onnx", version=14, inputs=["X"], outputs=["Y"]),
+    }
+    relu_defs = {"Relu": {"domain": "ai.onnx", "version": 14, "inputs": ["X"], "outputs": ["Y"], "attributes": {}}}
+    with (
+        override_registry(ONNX_REGISTRY, override_ops, clear=True),
+        mock.patch("scripts.generate_registry.extract_onnx_from_defs", return_value=relu_defs),
+        mock.patch("scripts.verify_grounding._load_installed_package_onnx_specs", return_value={}),
+    ):
+        assert verify_onnx_grounding(partial_dir) == []
