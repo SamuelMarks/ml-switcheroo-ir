@@ -34,6 +34,7 @@ __all__ = [
     "_extract_sass_registers",
     "_extract_vgpr_indices",
     "validate_isa_instruction_node",
+    "validate_rdna_waitcnt_sequence",
     "validate_sass_scoreboarding_sequence",
     "validate_vopd_pairing",
 ]
@@ -281,6 +282,83 @@ def validate_vopd_pairing(
     return errors
 
 
+_RDNA_GFX12_ONLY_PREFIXES: tuple[str, ...] = (
+    "S_BARRIER_SIGNAL",
+    "S_BARRIER_WAIT",
+    "S_WAIT_LOADCNT",
+    "S_WAIT_STORECNT",
+    "S_WAIT_KMCNT",
+    "S_WAIT_DSCNT",
+    "V_MAX_NUM_F32",
+    "V_MIN_NUM_F32",
+)
+
+
+def _validate_rdna_gfx_and_wmma_isa(node: LogicalNode) -> list[ValidationError]:
+    """Validate GFX10/GFX11/GFX12 microarchitectural opcode gates and WMMA v1/v2 VGPR widths.
+
+    Args:
+        node (LogicalNode): RDNA instruction node.
+
+    Returns:
+        list[ValidationError]: Detected GFX microarchitecture or WMMA operand-width errors.
+    """
+    gfx_raw = node.attributes.get("gfx_arch")
+    if not isinstance(gfx_raw, str) or not gfx_raw.strip():
+        return []
+
+    errors: list[ValidationError] = []
+    upper_gfx = gfx_raw.strip().upper()
+    is_gfx10 = any(t in upper_gfx for t in ("GFX1030", "GFX10", "RDNA1", "RDNA2"))
+    is_gfx11 = any(t in upper_gfx for t in ("GFX1100", "GFX1150", "GFX11", "RDNA3"))
+    is_gfx12 = any(t in upper_gfx for t in ("GFX1200", "GFX12", "RDNA4"))
+    upper_op = node.op_type.upper()
+
+    if upper_op == "S_BARRIER" and is_gfx12:
+        errors.append(
+            ValidationError(
+                node_id=node.id,
+                attribute="gfx_arch",
+                message=f"Monolithic 'S_BARRIER' is removed on '{gfx_raw}'; use 'S_BARRIER_SIGNAL' / 'S_BARRIER_WAIT'.",
+                level=ValidationLevel.ERROR,
+            )
+        )
+    if upper_op.startswith(_RDNA_GFX12_ONLY_PREFIXES) and (is_gfx10 or is_gfx11):
+        errors.append(
+            ValidationError(
+                node_id=node.id,
+                attribute="gfx_arch",
+                message=f"Instruction '{node.op_type}' requires GFX12/RDNA4, got '{gfx_raw}'.",
+                level=ValidationLevel.ERROR,
+            )
+        )
+    if (upper_op.startswith("V_WMMA_") or upper_op == "S_DELAY_ALU") and is_gfx10:
+        errors.append(
+            ValidationError(
+                node_id=node.id,
+                attribute="gfx_arch",
+                message=f"Instruction '{node.op_type}' requires GFX11+ (RDNA3/RDNA4), got '{gfx_raw}'.",
+                level=ValidationLevel.ERROR,
+            )
+        )
+
+    ab_vgprs = node.attributes.get("wmma_ab_vgprs")
+    if upper_op.startswith("V_WMMA_") and is_non_bool_int(ab_vgprs):
+        expected = 4 if is_gfx12 else (8 if is_gfx11 else 0)
+        if expected and int(ab_vgprs) != expected:
+            errors.append(
+                ValidationError(
+                    node_id=node.id,
+                    attribute="wmma_ab_vgprs",
+                    message=(
+                        f"WMMA A/B VGPR slice width mismatch on '{gfx_raw}': expected {expected} VGPRs, got {ab_vgprs}."
+                    ),
+                    level=ValidationLevel.ERROR,
+                )
+            )
+    return errors
+
+
 def _validate_rdna_isa(node: LogicalNode, level: ValidationLevel) -> list[ValidationError]:
     """Validate AMD RDNA ISA attributes on a node.
 
@@ -305,7 +383,7 @@ def _validate_rdna_isa(node: LogicalNode, level: ValidationLevel) -> list[Valida
 
     reg_classes = node.attributes.get("register_classes")
     if isinstance(reg_classes, dict):
-        valid_classes = {"VGPR", "SGPR", "AGPR"}
+        valid_classes = {"VGPR", "SGPR", "AGPR", "SPECIAL", "BARRIER"}
         for op_name, rclass in reg_classes.items():
             if rclass not in valid_classes:
                 errors.append(
@@ -333,6 +411,8 @@ def _validate_rdna_isa(node: LogicalNode, level: ValidationLevel) -> list[Valida
                     level=lvl,
                 )
             )
+
+    errors.extend(_validate_rdna_gfx_and_wmma_isa(node))
     return errors
 
 
@@ -694,6 +774,130 @@ def _errors_to_unit_validation(errs: Sequence[ValidationError]) -> Validation[No
     return from_error_sequence(tuple(errs), None)
 
 
+_SGPR_PORT_PATTERN = re.compile(r"^(?:s|sgpr)(\d+)$", re.IGNORECASE)
+_RDNA_VMEM_LOAD_PREFIXES: tuple[str, ...] = ("GLOBAL_LOAD_", "FLAT_LOAD_", "BUFFER_LOAD_")
+_RDNA_LGKM_LOAD_PREFIXES: tuple[str, ...] = ("S_LOAD_", "DS_READ_", "DS_LOAD_")
+
+
+def _extract_rdna_wait_regs(node: LogicalNode, role: str) -> list[str]:
+    """Extract normalized VGPR/SGPR tokens (``v<N>``, ``s<N>``) read or written by an RDNA node.
+
+    Args:
+        node (LogicalNode): RDNA instruction node.
+        role (str): ``'dst'`` or ``'src'``.
+
+    Returns:
+        list[str]: Deduplicated register identifier strings.
+    """
+    regs: list[str] = []
+    if role == "dst":
+        dst_v = _extract_dst_vgpr(node)
+        if dst_v is not None:
+            regs.append(f"v{dst_v}")
+        dst_s = node.attributes.get("dst_sgpr")
+        if is_non_bool_int(dst_s):
+            regs.append(f"s{int(dst_s)}")
+        for out in node.outputs:
+            m_s = _SGPR_PORT_PATTERN.match(str(out).strip())
+            if m_s:
+                regs.append(f"s{int(m_s.group(1))}")
+    else:
+        regs.extend(f"v{idx}" for idx in _extract_vgpr_indices(node))
+        raw_sgprs = node.attributes.get("src_sgprs")
+        if isinstance(raw_sgprs, list):
+            regs.extend(f"s{int(s)}" for s in raw_sgprs if is_non_bool_int(s))
+        for inp in node.inputs:
+            m_s = _SGPR_PORT_PATTERN.match(str(inp).strip())
+            if m_s:
+                regs.append(f"s{int(m_s.group(1))}")
+    return list(dict.fromkeys(regs))
+
+
+def _cleared_rdna_wait_counters(node: LogicalNode) -> set[str]:
+    """Determine which RDNA asynchronous memory counters (``'vmem'``, ``'lgkm'``) ``node`` drains to zero.
+
+    Args:
+        node (LogicalNode): RDNA wait-counter instruction node.
+
+    Returns:
+        set[str]: Set of drained counter family names.
+    """
+    upper_op = node.op_type.upper()
+    cleared: set[str] = set()
+    if upper_op == "S_WAITCNT":
+        vmcnt = node.attributes.get("vmcnt", 0)
+        lgkmcnt = node.attributes.get("lgkmcnt", 0)
+        if is_non_bool_int(vmcnt) and int(vmcnt) == 0:
+            cleared.add("vmem")
+        if is_non_bool_int(lgkmcnt) and int(lgkmcnt) == 0:
+            cleared.add("lgkm")
+    elif upper_op == "S_WAIT_LOADCNT":
+        loadcnt = node.attributes.get("loadcnt", 0)
+        if is_non_bool_int(loadcnt) and int(loadcnt) == 0:
+            cleared.add("vmem")
+    elif upper_op in ("S_WAIT_KMCNT", "S_WAIT_DSCNT"):
+        cnt_key = "kmcnt" if upper_op == "S_WAIT_KMCNT" else "dscnt"
+        cnt_val = node.attributes.get(cnt_key, 0)
+        if is_non_bool_int(cnt_val) and int(cnt_val) == 0:
+            cleared.add("lgkm")
+    return cleared
+
+
+def validate_rdna_waitcnt_sequence(
+    nodes: Sequence[LogicalNode],
+    level: ValidationLevel = ValidationLevel.WARNING,
+) -> list[ValidationError]:
+    """Validate AMD RDNA asynchronous VMEM and LGKM/DS wait-counter dependencies across an instruction stream.
+
+    Checks that registers written by ``GLOBAL_LOAD_*`` / ``FLAT_LOAD_*`` / ``BUFFER_LOAD_*``
+    (``vmem``) or ``S_LOAD_*`` / ``DS_READ_*`` / ``DS_LOAD_*`` (``lgkm``) are drained by
+    ``S_WAITCNT`` or GFX12 ``S_WAIT_{LOADCNT,KMCNT,DSCNT}`` before consumption.
+
+    Args:
+        nodes (Sequence[LogicalNode]): Sequential list of RDNA instruction nodes.
+        level (ValidationLevel): Active validation severity level.
+
+    Returns:
+        list[ValidationError]: Detected unawaited VMEM or LGKM/DS read-after-write hazards.
+    """
+    errors: list[ValidationError] = []
+    pending_loads: dict[str, tuple[str, str, str]] = {}
+    lvl = ValidationLevel.ERROR if level == ValidationLevel.STRICT else ValidationLevel.WARNING
+
+    for node in nodes:
+        if node.domain not in ("amd_rdna", "rdna"):
+            continue
+        cleared = _cleared_rdna_wait_counters(node)
+        if cleared:
+            pending_loads = {reg: info for reg, info in pending_loads.items() if info[2] not in cleared}
+
+        for src_reg in _extract_rdna_wait_regs(node, "src"):
+            if src_reg in pending_loads:
+                prod_id, prod_op, counter_kind = pending_loads[src_reg]
+                errors.append(
+                    ValidationError(
+                        node_id=node.id,
+                        attribute="waitcnt",
+                        message=(
+                            f"Unawaited RDNA {counter_kind.upper()} hazard: consumer '{node.id}' ({node.op_type}) "
+                            f"reads register '{src_reg}' loaded by '{prod_id}' ({prod_op}) without s_waitcnt."
+                        ),
+                        level=lvl,
+                    )
+                )
+
+        upper_op = node.op_type.upper()
+        counter = (
+            "vmem"
+            if upper_op.startswith(_RDNA_VMEM_LOAD_PREFIXES)
+            else ("lgkm" if upper_op.startswith(_RDNA_LGKM_LOAD_PREFIXES) else "")
+        )
+        if counter:
+            for dst_reg in _extract_rdna_wait_regs(node, "dst"):
+                pending_loads[dst_reg] = (node.id, node.op_type, counter)
+    return errors
+
+
 def _rdna_dst_tuple(node: LogicalNode) -> tuple[str | int, ...]:
     """Extract RDNA destination VGPR as a 0- or 1-element tuple.
 
@@ -709,21 +913,22 @@ def _rdna_dst_tuple(node: LogicalNode) -> tuple[str | int, ...]:
 
 def _validate_rdna_sequence(
     nodes: Sequence[LogicalNode],
-    _level: ValidationLevel,
+    level: ValidationLevel,
 ) -> Validation[NonEmpty[ValidationError], None]:
-    """Validate consecutive VOPD dual-issue pairs in an RDNA instruction sequence.
+    """Validate consecutive VOPD dual-issue pairs and asynchronous wait-counter hazards in RDNA streams.
 
     Args:
         nodes (Sequence[LogicalNode]): Sequence of RDNA instruction nodes.
-        _level (ValidationLevel): Active validation level.
+        level (ValidationLevel): Active validation level.
 
     Returns:
-        Validation[NonEmpty[ValidationError], None]: Accumulated VOPD pairing diagnostics.
+        Validation[NonEmpty[ValidationError], None]: Accumulated VOPD pairing and wait-counter diagnostics.
     """
     errs: list[ValidationError] = []
     for idx in range(len(nodes) - 1):
         if nodes[idx].attributes.get("vopd_slot") == "X" and nodes[idx + 1].attributes.get("vopd_slot") == "Y":
             errs.extend(validate_vopd_pairing(nodes[idx], nodes[idx + 1]))
+    errs.extend(validate_rdna_waitcnt_sequence(nodes, level=level))
     return _errors_to_unit_validation(errs)
 
 
@@ -753,13 +958,22 @@ RDNA_ISA_SEMANTICS: typing.Final[HardwareDialectSemantics] = HardwareDialectSema
     allowed_attributes=frozenset(
         {
             "wavefront_size",
+            "gfx_arch",
+            "wmma_ab_vgprs",
             "register_classes",
             "vgpr_operands",
             "dst_vgpr",
             "src_vgprs",
+            "dst_sgpr",
+            "src_sgprs",
             "dst",
             "vopd_slot",
             "vopd_target",
+            "vmcnt",
+            "lgkmcnt",
+            "loadcnt",
+            "kmcnt",
+            "dscnt",
             "modifiers",
             "literal",
             "imm",

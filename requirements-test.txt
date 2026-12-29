@@ -1,11 +1,8 @@
 black
-pytest>=7.0
-pytest-cov>=4.0
-ruff
-mypy
-interrogate
-build
+griffe @ git+https://github.com/SamuelMarks/griffe.git@rest
 hypothesis
+interrogate
 jsonschema
 onnx
-griffe @ git+https://github.com/SamuelMarks/griffe.git@rest
+pytest>=7.0
+pytest-cov>=4.0

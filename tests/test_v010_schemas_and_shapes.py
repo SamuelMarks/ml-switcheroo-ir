@@ -1158,10 +1158,20 @@ def test_packaging_hatch_requirements_and_singular_ci_workflow() -> None:
     assert 'dev = ["requirements-dev.txt"]' in pyproject_text
     assert 'test = ["requirements-test.txt"]' in pyproject_text
 
+    import re
+
+    seen_packages: list[str] = []
     for req_file in ("requirements.txt", "requirements-dev.txt", "requirements-test.txt"):
         req_path = repo_root / req_file
         assert req_path.is_file()
-        assert len(req_path.read_text(encoding="utf-8").strip().splitlines()) >= 2
+        raw_lines = [line.strip() for line in req_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert len(raw_lines) >= 2
+        pkg_lines = [line for line in raw_lines if not line.startswith(("#", "-"))]
+        seen_packages.extend(
+            re.split(r"[<>=!~@\s\[]", line, maxsplit=1)[0].lower().replace("_", "-") for line in pkg_lines
+        )
+    assert len(seen_packages) == len(set(seen_packages))
+    assert "-r requirements-test.txt" in (repo_root / "requirements-dev.txt").read_text(encoding="utf-8").splitlines()
 
     workflows_dir = repo_root / ".github" / "workflows"
     workflow_files = sorted(p.name for p in workflows_dir.glob("*.yml")) + sorted(

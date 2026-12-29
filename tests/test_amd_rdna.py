@@ -4,10 +4,14 @@ from __future__ import annotations
 
 from ml_switcheroo_ir import LogicalNode
 from ml_switcheroo_ir.validator import (
+    RDNA_ISA_SEMANTICS,
     ValidationLevel,
     Validator,
     _extract_dst_vgpr,
     _extract_vgpr_indices,
+    errors_from_validation,
+    validate_isa_instruction_node,
+    validate_rdna_waitcnt_sequence,
     validate_vopd_pairing,
 )
 
@@ -273,3 +277,102 @@ def test_vopd_destination_parity_and_single_literal_constraints() -> None:
         attributes={"dst_vgpr": 3, "literal": "0x3f800000"},
     )
     assert validate_vopd_pairing(op_shared_x, op_shared_y) == []
+
+
+def test_rdna_gfx11_gfx12_wmma_gates_and_waitcnt_hazards() -> None:
+    """Verify GFX10/11/12 barrier & WMMA v1/v2 gates and VMEM/LGKM wait-counter sequence validation."""
+    # 1. Empty / non-string gfx_arch is ignored
+    base_node = LogicalNode(id="n0", op_type="V_ADD_F32", domain="amd_rdna", attributes={"gfx_arch": "   "})
+    assert validate_isa_instruction_node(base_node, ValidationLevel.STRICT) == []
+
+    # 2. GFX12 S_BARRIER removal + GFX12-only op rejection on GFX11 + GFX11+ WMMA/S_DELAY_ALU rejection on GFX10
+    bad_barrier = LogicalNode(id="b1", op_type="S_BARRIER", domain="amd_rdna", attributes={"gfx_arch": "gfx1200"})
+    assert any("removed" in e.message for e in validate_isa_instruction_node(bad_barrier, ValidationLevel.STRICT))
+
+    bad_gfx12_on_11 = LogicalNode(
+        id="b2", op_type="S_BARRIER_SIGNAL", domain="amd_rdna", attributes={"gfx_arch": "gfx1100"}
+    )
+    assert any(
+        "GFX12/RDNA4" in e.message for e in validate_isa_instruction_node(bad_gfx12_on_11, ValidationLevel.STRICT)
+    )
+
+    bad_wmma_on_10 = LogicalNode(
+        id="b3",
+        op_type="V_WMMA_F32_16X16X16_F16",
+        domain="amd_rdna",
+        attributes={"gfx_arch": "gfx1030", "wmma_ab_vgprs": 8},
+    )
+    assert any("GFX11+" in e.message for e in validate_isa_instruction_node(bad_wmma_on_10, ValidationLevel.STRICT))
+
+    # 3. WMMA v1 (8-VGPR on GFX11) vs WMMA v2 (4-VGPR on GFX12) slice validation + unknown gfx tag branch
+    wmma_gfx11_bad = LogicalNode(
+        id="w11_bad",
+        op_type="V_WMMA_F32_16X16X16_F16",
+        domain="amd_rdna",
+        attributes={"gfx_arch": "gfx1100", "wmma_ab_vgprs": 4},
+    )
+    assert any(
+        "expected 8 VGPRs" in e.message for e in validate_isa_instruction_node(wmma_gfx11_bad, ValidationLevel.STRICT)
+    )
+
+    wmma_gfx12_ok = LogicalNode(
+        id="w12_ok",
+        op_type="V_WMMA_F32_16X16X16_F16",
+        domain="amd_rdna",
+        attributes={"gfx_arch": "gfx1200", "wmma_ab_vgprs": 4},
+    )
+    assert validate_isa_instruction_node(wmma_gfx12_ok, ValidationLevel.STRICT) == []
+
+    wmma_custom_arch = LogicalNode(
+        id="w_custom",
+        op_type="V_WMMA_F32_16X16X16_F16",
+        domain="amd_rdna",
+        attributes={"gfx_arch": "gfx942", "wmma_ab_vgprs": 4},
+    )
+    assert validate_isa_instruction_node(wmma_custom_arch, ValidationLevel.STRICT) == []
+
+    # 4. VMEM & LGKM wait-counter sequence hazards and drains (monolithic S_WAITCNT and GFX12 split waits)
+    foreign = LogicalNode(id="f0", op_type="FADD", domain="nvidia_sass")
+    gload = LogicalNode(id="gl0", op_type="GLOBAL_LOAD_B32", domain="amd_rdna", attributes={"dst_vgpr": 2})
+    sload = LogicalNode(
+        id="sl0",
+        op_type="S_LOAD_B64",
+        domain="amd_rdna",
+        outputs=["s4", "v99_ignored"],
+        attributes={"dst_sgpr": 2},
+    )
+    partial_wait = LogicalNode(id="pw0", op_type="S_WAITCNT", domain="amd_rdna", attributes={"vmcnt": 1, "lgkmcnt": 1})
+    consumer_unawaited = LogicalNode(
+        id="c_bad",
+        op_type="V_ADD_F32",
+        domain="amd_rdna",
+        inputs=["s4", "x_plain"],
+        attributes={"src_vgprs": [2], "src_sgprs": [2]},
+    )
+    hazards = validate_rdna_waitcnt_sequence(
+        [foreign, gload, sload, partial_wait, consumer_unawaited],
+        level=ValidationLevel.STRICT,
+    )
+    assert len(hazards) == 3
+    assert all(h.level == ValidationLevel.ERROR for h in hazards)
+
+    # Full drains via S_WAITCNT (default 0) and GFX12 S_WAIT_LOADCNT / S_WAIT_KMCNT / S_WAIT_DSCNT
+    wait_all = LogicalNode(id="w_all", op_type="S_WAITCNT", domain="amd_rdna")
+    assert validate_rdna_waitcnt_sequence([gload, sload, wait_all, consumer_unawaited]) == []
+
+    dsload = LogicalNode(id="dsl0", op_type="DS_LOAD_B32", domain="amd_rdna", outputs=["v6"])
+    wait_load_nonzero = LogicalNode(id="wl_nz", op_type="S_WAIT_LOADCNT", domain="amd_rdna", attributes={"loadcnt": 1})
+    wait_ds_nonzero = LogicalNode(id="wd_nz", op_type="S_WAIT_DSCNT", domain="amd_rdna", attributes={"dscnt": 1})
+    wait_load_zero = LogicalNode(id="wl0", op_type="S_WAIT_LOADCNT", domain="amd_rdna")
+    wait_km_zero = LogicalNode(id="wk0", op_type="S_WAIT_KMCNT", domain="amd_rdna")
+    consumer_after_gfx12_waits = LogicalNode(
+        id="c_ok",
+        op_type="V_ADD_F32",
+        domain="amd_rdna",
+        inputs=["v2", "v6"],
+    )
+    seq_res = RDNA_ISA_SEMANTICS.validate_sequence(
+        [gload, dsload, wait_load_nonzero, wait_ds_nonzero, wait_load_zero, wait_km_zero, consumer_after_gfx12_waits],
+        ValidationLevel.WARNING,
+    )
+    assert errors_from_validation(seq_res) == []

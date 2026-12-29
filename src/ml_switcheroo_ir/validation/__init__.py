@@ -51,6 +51,7 @@ from ml_switcheroo_ir.validation.hardware import (
     WGSL_ISA_SEMANTICS,
     HardwareDialectSemantics,
     validate_isa_instruction_node,
+    validate_rdna_waitcnt_sequence,
     validate_sass_scoreboarding_sequence,
     validate_vopd_pairing,
 )
@@ -112,6 +113,7 @@ __all__ = [
     "validate_isa_instruction_node",
     "validate_pipeline_and_checkpointing_graph",
     "validate_quantization_node",
+    "validate_rdna_waitcnt_sequence",
     "validate_sass_scoreboarding_sequence",
     "validate_sharding_node",
     "validate_sharding_propagation_graph",
